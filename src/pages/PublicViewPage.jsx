@@ -5,18 +5,15 @@ import StatusBadge from '../components/StatusBadge';
 import ProgressBar from '../components/ProgressBar';
 import Lightbox from '../components/Lightbox';
 import ScheduleTab from '../components/ScheduleTab';
-import GanttTimeline from '../components/GanttTimeline';
 import PhotoLogTab from '../components/PhotoLogTab';
-import DailySiteLog from '../components/DailySiteLog';
 import CuringLog from '../components/CuringLog';
-import QualityChecklist from '../components/QualityChecklist';
 import VisualBuildingHub from '../components/VisualBuildingHub';
 import DrawingRegister from '../components/DrawingRegister';
 import PublicPaymentView from '../components/PublicPaymentView';
 import {
-  IconDashboard, IconBuilding, IconSchedule, IconTimeline,
-  IconDrawings, IconPhotos, IconDailyLog, IconCuring,
-  IconQuality, IconPayments, IconCamera, IconDownload,
+  IconDashboard, IconBuilding, IconSchedule,
+  IconDrawings, IconPhotos, IconCuring,
+  IconPayments, IconCamera, IconDownload,
   IconShare, IconMessage, IconStar, IconExternal, IconPhone
 } from '../components/ClientIcons';
 import {
@@ -34,8 +31,8 @@ import { getBrandLinks } from '../config/brandLinks';
 import { useToast } from '../contexts/ToastContext';
 
 const VALID_TABS = [
-  'dashboard', 'visual', 'schedule', 'timeline', 'drawings',
-  'photos', 'sitelog', 'curing', 'quality', 'payments', 'cameras'
+  'dashboard', 'visual', 'schedule', 'drawings',
+  'photos', 'curing', 'payments', 'cameras'
 ];
 
 function ProgressRing({ percent = 0, size = 104, stroke = 8 }) {
@@ -204,8 +201,6 @@ export default function PublicViewPage() {
   const photos = useMemo(() => snapshot?.photos || [], [snapshot]);
   const drawings = useMemo(() => snapshot?.drawings || [], [snapshot]);
   const curing = useMemo(() => snapshot?.curing || [], [snapshot]);
-  const sitelog = useMemo(() => snapshot?.sitelog || [], [snapshot]);
-  const checklists = useMemo(() => snapshot?.checklists || [], [snapshot]);
   const payments = useMemo(() => snapshot?.payments || [], [snapshot]);
   const paymentSchedule = useMemo(() => snapshot?.paymentSchedule || [], [snapshot]);
   const contacts = useMemo(() => snapshot?.contacts || [], [snapshot]);
@@ -290,12 +285,9 @@ export default function PublicViewPage() {
     { id: 'dashboard', label: 'Overview', icon: IconDashboard },
     { id: 'visual', label: 'Building Hub', icon: IconBuilding },
     { id: 'schedule', label: 'Schedule', icon: IconSchedule },
-    { id: 'timeline', label: 'Timeline', icon: IconTimeline },
     { id: 'drawings', label: 'Drawings', icon: IconDrawings, badge: drawings.length || null },
     { id: 'photos', label: 'Photos', icon: IconPhotos, badge: photos.length || null },
-    { id: 'sitelog', label: 'Daily Log', icon: IconDailyLog },
     { id: 'curing', label: 'Curing', icon: IconCuring },
-    { id: 'quality', label: 'Quality', icon: IconQuality },
     { id: 'payments', label: 'Payments', icon: IconPayments },
     { id: 'cameras', label: 'CCTV', icon: IconCamera, liveDot: hasCameras },
   ];
@@ -749,18 +741,7 @@ export default function PublicViewPage() {
             />
           )}
 
-          {/* 4. TIMELINE (GANTT) */}
-          {activeTab === 'timeline' && (
-            <div className="cp-card" style={{ overflowX: 'auto' }}>
-              <div className="cp-section-head">
-                <h3>Master Schedule Timeline</h3>
-                <span className="cp-pill-muted">Read-only</span>
-              </div>
-              <GanttTimeline tasks={tasks} phases={phases} />
-            </div>
-          )}
-
-          {/* 5. DRAWINGS (WITH CLIENT APPROVAL / REVISION REQUEST) */}
+          {/* 4. DRAWINGS (WITH CLIENT APPROVAL / REVISION REQUEST) */}
           {activeTab === 'drawings' && (
             <DrawingRegister
               projectId={project.id}
@@ -771,7 +752,7 @@ export default function PublicViewPage() {
             />
           )}
 
-          {/* 6. PHOTO LOG (WITH PHASE FILTER + BEFORE/AFTER COMPARE) */}
+          {/* 5. PHOTO LOG (WITH PHASE FILTER + BEFORE/AFTER COMPARE) */}
           {activeTab === 'photos' && (
             <PhotoLogTab
               photos={photos}
@@ -783,16 +764,7 @@ export default function PublicViewPage() {
             />
           )}
 
-          {/* 7. DAILY SITE LOG */}
-          {activeTab === 'sitelog' && (
-            <DailySiteLog
-              projectId={project.id}
-              canEdit={false}
-              externalLogs={sitelog}
-            />
-          )}
-
-          {/* 8. CURING LOG */}
+          {/* 6. CURING LOG */}
           {activeTab === 'curing' && (
             <CuringLog
               projectId={project.id}
@@ -803,16 +775,7 @@ export default function PublicViewPage() {
             />
           )}
 
-          {/* 9. QUALITY CHECKLISTS */}
-          {activeTab === 'quality' && (
-            <QualityChecklist
-              projectId={project.id}
-              canEdit={false}
-              externalChecklists={checklists}
-            />
-          )}
-
-          {/* 10. PAYMENTS */}
+          {/* 7. PAYMENTS */}
           {activeTab === 'payments' && (
             <PublicPaymentView
               payments={payments}
@@ -822,7 +785,7 @@ export default function PublicViewPage() {
             />
           )}
 
-          {/* 11. CCTV (FIXED DOUBLE-LOADING) */}
+          {/* 8. CCTV (FIXED DOUBLE-LOADING) */}
           {activeTab === 'cameras' && (
             <>
               {!hasCameras ? (

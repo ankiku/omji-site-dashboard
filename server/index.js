@@ -193,15 +193,13 @@ async function findProjectBySlug(slug) {
 // Helper to build client-safe snapshot payload
 async function buildPublicSnapshot(project) {
   const [
-    rawTasks, photos, drawings, curing, sitelog,
-    checklists, payments, paymentSchedule, contacts, clientRequests
+    rawTasks, photos, drawings, curing,
+    payments, paymentSchedule, contacts, clientRequests
   ] = await Promise.all([
     getTasks(project.id),
     getPhotos(project.id),
     getModuleData('drawings', project.id),
     getModuleData('curing', project.id),
-    getModuleData('sitelog', project.id),
-    getModuleData('checklists', project.id),
     getModuleData('payments', project.id),
     getModuleData('paymentSchedule', project.id),
     getModuleData('contacts', project.id),
@@ -212,7 +210,6 @@ async function buildPublicSnapshot(project) {
   const sortedPhotos = [...photos].sort((a, b) => new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0));
   const sortedDrawings = [...drawings].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
   const sortedCuring = [...curing].sort((a, b) => new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0));
-  const sortedSiteLogs = [...sitelog].sort((a, b) => new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0));
   const sortedRequests = [...clientRequests].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
   const sortedSchedule = [...paymentSchedule].sort((a, b) => (a.order || 0) - (b.order || 0));
   const clientPayments = payments
@@ -227,8 +224,6 @@ async function buildPublicSnapshot(project) {
     photos: sortedPhotos,
     drawings: sortedDrawings,
     curing: sortedCuring,
-    sitelog: sortedSiteLogs,
-    checklists,
     payments: clientPayments,
     paymentSchedule: sortedSchedule,
     contacts: sanitizePublicContacts(contacts),

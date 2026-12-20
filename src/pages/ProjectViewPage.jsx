@@ -902,7 +902,7 @@ function ProjectEditModal({ project, tasks = [], projectId, onClose }) {
             <div className="form-grid-2">
               <div className="form-group">
                 <label>Website URL Override</label>
-                <input className="form-input" name="websiteUrl" value={form.websiteUrl} onChange={handleChange} placeholder="https://omjiconstruction.com" />
+                <input className="form-input" name="websiteUrl" value={form.websiteUrl} onChange={handleChange} placeholder="https://omjiconstruction.in/" />
               </div>
               <div className="form-group">
                 <label>Google Business URL Override</label>
