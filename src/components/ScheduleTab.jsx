@@ -13,7 +13,8 @@ export default function ScheduleTab({
   setActiveTab,
   projectId,
   canEdit,
-  onPhotoClick
+  onPhotoClick,
+  externalPhotos = null
 }) {
   const [expandedPhases, setExpandedPhases] = useState({});
   const [searchQuery, setSearchQuery] = useState('');
@@ -301,6 +302,7 @@ export default function ScheduleTab({
                         canEdit={canEdit}
                         onPhotoClick={onPhotoClick}
                         phases={phases}
+                        externalPhotos={externalPhotos}
                       />
                     ))
                   )}

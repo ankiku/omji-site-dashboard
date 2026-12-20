@@ -54,13 +54,22 @@ function LazyPhoto({ src, alt, style }) {
   );
 }
 
-export default function PhotoLogTab({ photos, tasks, projectId, canEdit, onPhotoClick }) {
+export default function PhotoLogTab({ photos, tasks, projectId, canEdit, onPhotoClick, phases = [] }) {
   const [filter, setFilter] = useState('all');
+  const [phaseFilter, setPhaseFilter] = useState('');
   const [uploading, setUploading] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
+  const [showCompare, setShowCompare] = useState(false);
+  const [compareBeforeIdx, setCompareBeforeIdx] = useState(0);
+  const [compareAfterIdx, setCompareAfterIdx] = useState(0);
+  const [compareSplit, setCompareSplit] = useState(50);
   const [form, setForm] = useState({ urls: [], caption: '', date: new Date().toISOString().split('T')[0] });
   const [uploadProgress, setUploadProgress] = useState(0);
   const toast = useToast();
+
+  const availablePhases = phases.length > 0
+    ? phases
+    : [...new Set((tasks || []).map(t => t.phase).filter(Boolean))];
 
   const taskMap = {};
   tasks.forEach(t => { taskMap[t.id] = t; });
@@ -123,11 +132,22 @@ export default function PhotoLogTab({ photos, tasks, projectId, canEdit, onPhoto
   };
 
   const filteredPhotos = photos.filter(p => {
-    if (filter === 'all') return true;
-    if (filter === 'general') return p.taskId === 'general';
-    if (filter === 'task') return p.taskId && p.taskId !== 'general';
+    if (filter === 'general' && p.taskId !== 'general') return false;
+    if (filter === 'task' && (!p.taskId || p.taskId === 'general')) return false;
+    if (phaseFilter) {
+      const task = taskMap[p.taskId];
+      if (!task || task.phase !== phaseFilter) return false;
+    }
     return true;
   });
+
+  const openCompareModal = () => {
+    if (photos.length < 2) return;
+    setCompareBeforeIdx(photos.length - 1); // oldest photo
+    setCompareAfterIdx(0);                  // newest photo
+    setCompareSplit(50);
+    setShowCompare(true);
+  };
 
   const groupedPhotos = {};
   filteredPhotos.forEach(p => {
@@ -163,22 +183,40 @@ export default function PhotoLogTab({ photos, tasks, projectId, canEdit, onPhoto
           flexWrap: 'wrap',
           gap: 'var(--sp-sm)'
         }}>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
             <button className={`btn btn-sm ${filter === 'all' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilter('all')}>
-              All Photos ({photos.length})
+              All ({photos.length})
             </button>
             <button className={`btn btn-sm ${filter === 'task' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilter('task')}>
-              Task Photos ({photos.filter(p => p.taskId && p.taskId !== 'general').length})
+              Task ({photos.filter(p => p.taskId && p.taskId !== 'general').length})
             </button>
             <button className={`btn btn-sm ${filter === 'general' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilter('general')}>
-              General Photos ({photos.filter(p => p.taskId === 'general').length})
+              General ({photos.filter(p => p.taskId === 'general').length})
             </button>
+            {availablePhases.length > 0 && (
+              <select
+                value={phaseFilter}
+                onChange={e => setPhaseFilter(e.target.value)}
+                className="form-select"
+                style={{ width: 'auto', minWidth: '150px', padding: '5px 10px', fontSize: '0.75rem', height: '32px' }}
+              >
+                <option value="">All Phases</option>
+                {availablePhases.map(ph => <option key={ph} value={ph}>{ph}</option>)}
+              </select>
+            )}
           </div>
-          {canEdit && (
-            <button className="btn btn-primary btn-sm" onClick={() => setShowUpload(!showUpload)}>
-              {showUpload ? 'Cancel' : '➕ Upload Site Photo'}
-            </button>
-          )}
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            {photos.length >= 2 && (
+              <button className="btn btn-outline btn-sm" onClick={openCompareModal}>
+                ⇄ Before / After
+              </button>
+            )}
+            {canEdit && (
+              <button className="btn btn-primary btn-sm" onClick={() => setShowUpload(!showUpload)}>
+                {showUpload ? 'Cancel' : '➕ Upload Site Photo'}
+              </button>
+            )}
+          </div>
         </div>
 
         {showUpload && (
@@ -304,6 +342,64 @@ export default function PhotoLogTab({ photos, tasks, projectId, canEdit, onPhoto
           </div>
         )}
       </div>
+
+      {/* Before / After Progress Comparison Modal */}
+      {showCompare && photos.length >= 2 && (() => {
+        const beforePhoto = photos[compareBeforeIdx] || photos[photos.length - 1];
+        const afterPhoto = photos[compareAfterIdx] || photos[0];
+        const labelFor = (p, idx) => {
+          const d = p.date || (p.createdAt ? String(p.createdAt).slice(0, 10) : `Photo ${idx + 1}`);
+          const cap = p.caption ? ` — ${p.caption.slice(0, 28)}` : '';
+          return `${d}${cap}`;
+        };
+        return (
+          <div className="modal-overlay" onClick={() => setShowCompare(false)}>
+            <div className="modal-content modal-lg" onClick={e => e.stopPropagation()} style={{ maxWidth: 780 }}>
+              <div className="modal-header">
+                <h3>Before &amp; After Progress Compare</h3>
+                <button className="modal-close" onClick={() => setShowCompare(false)}>✕</button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label>Before Photo</label>
+                  <select className="form-select" value={compareBeforeIdx} onChange={e => setCompareBeforeIdx(Number(e.target.value))}>
+                    {photos.map((p, idx) => <option key={p.id || idx} value={idx}>{labelFor(p, idx)}</option>)}
+                  </select>
+                </div>
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label>After Photo</label>
+                  <select className="form-select" value={compareAfterIdx} onChange={e => setCompareAfterIdx(Number(e.target.value))}>
+                    {photos.map((p, idx) => <option key={p.id || idx} value={idx}>{labelFor(p, idx)}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="compare-slider-box">
+                <img src={afterPhoto.url} alt="After" className="compare-img" />
+                <div className="compare-overlay" style={{ clipPath: `inset(0 ${100 - compareSplit}% 0 0)` }}>
+                  <img src={beforePhoto.url} alt="Before" className="compare-img" />
+                </div>
+                <div className="compare-divider" style={{ left: `${compareSplit}%` }}>
+                  <span className="compare-handle">⇄</span>
+                </div>
+                <span className="compare-badge compare-badge-left">BEFORE</span>
+                <span className="compare-badge compare-badge-right">AFTER</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={compareSplit}
+                  onChange={e => setCompareSplit(Number(e.target.value))}
+                  className="compare-range"
+                  aria-label="Comparison slider"
+                />
+              </div>
+              <div style={{ fontSize: '0.72rem', color: 'var(--concrete)', marginTop: 8, textAlign: 'center' }}>
+                Drag the slider left or right to compare site progress between both dates.
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </>
   );
 }

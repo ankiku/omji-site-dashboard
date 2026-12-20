@@ -10,14 +10,15 @@ import { useToast } from '../contexts/ToastContext';
 import { useConfirmDialog } from './ConfirmDialog';
 import { compressImage } from '../utils/imageUtils';
 
-export default function CuringLog({ projectId, canEdit, project, onPhotoClick }) {
+export default function CuringLog({ projectId, canEdit, project, onPhotoClick, externalRecords = null }) {
   const toast = useToast();
   const { confirm, dialog } = useConfirmDialog();
 
-  const [records, setRecords] = useState([]);
+  const [internalRecords, setInternalRecords] = useState([]);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [renderNow] = useState(() => Date.now());
 
   // Upload Form State
   const [form, setForm] = useState({
@@ -27,8 +28,11 @@ export default function CuringLog({ projectId, canEdit, project, onPhotoClick })
   });
 
   useEffect(() => {
-    return subscribeToCuringRecords(projectId, setRecords);
-  }, [projectId]);
+    if (externalRecords !== null) return;
+    return subscribeToCuringRecords(projectId, setInternalRecords);
+  }, [projectId, externalRecords]);
+
+  const records = externalRecords !== null ? externalRecords : internalRecords;
 
   // Flatten both simple photo records and legacy nested curing session records
   const curingPhotos = [];
@@ -217,6 +221,31 @@ export default function CuringLog({ projectId, canEdit, project, onPhotoClick })
           </button>
         )}
       </div>
+
+      {/* Curing Compliance Summary Strip */}
+      {curingPhotos.length > 0 && (() => {
+        const latestDate = sortedDates[0] && sortedDates[0] !== 'Unknown Date' ? sortedDates[0] : null;
+        const uniqueDays = new Set(curingPhotos.map(p => p.date).filter(Boolean)).size;
+        const daysSinceLast = latestDate ? Math.max(0, Math.floor((renderNow - new Date(latestDate).getTime()) / 86400000)) : null;
+        return (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', marginBottom: '4px' }}>
+            <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '12px 14px' }}>
+              <div className="mono" style={{ fontSize: '0.6rem', color: 'var(--concrete)', textTransform: 'uppercase' }}>Curing Photos</div>
+              <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--ink)', marginTop: 2 }}>{curingPhotos.length}</div>
+            </div>
+            <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '12px 14px' }}>
+              <div className="mono" style={{ fontSize: '0.6rem', color: 'var(--concrete)', textTransform: 'uppercase' }}>Days Logged</div>
+              <div style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--green)', marginTop: 2 }}>{uniqueDays}</div>
+            </div>
+            <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '12px 14px' }}>
+              <div className="mono" style={{ fontSize: '0.6rem', color: 'var(--concrete)', textTransform: 'uppercase' }}>Last Verification</div>
+              <div style={{ fontSize: '0.95rem', fontWeight: 700, color: daysSinceLast !== null && daysSinceLast <= 1 ? 'var(--green)' : 'var(--amber)', marginTop: 5 }}>
+                {daysSinceLast === 0 ? 'Today' : daysSinceLast === 1 ? 'Yesterday' : daysSinceLast !== null ? `${daysSinceLast}d ago` : '—'}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Search Filter Panel */}
       <div style={{ display: 'flex', gap: 'var(--sp-md)', alignItems: 'center' }}>

@@ -22,6 +22,7 @@ import ContactsDirectory from '../components/ContactsDirectory';
 import MeetingMinutes from '../components/MeetingMinutes';
 import CuringLog from '../components/CuringLog';
 import VisualBuildingHub from '../components/VisualBuildingHub';
+import ClientPortalInsights from '../components/ClientPortalInsights';
 import ModuleHub from '../components/ModuleHub';
 import ModulePageHeader from '../components/ModulePageHeader';
 import { useConfirmDialog } from '../components/ConfirmDialog';
@@ -286,6 +287,14 @@ function DashboardTab({ stats, phases, tasks, activePhase, focusTask, photos, ex
       {/* Organized module launcher */}
       <ModuleHub activeTab={activeTab} setActiveTab={setActiveTab} />
 
+      {/* Client Portal Engagement, Requests & Weekly Digest Automation */}
+      <ClientPortalInsights
+        project={project}
+        projectId={projectId}
+        canEdit={canEdit}
+        onJumpToDrawings={() => setActiveTab('drawings')}
+      />
+
       {/* Budget vs Actual & Health scorecard */}
       <div className="dashboard-health-row dashboard-health-mobile" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 'var(--sp-md)', marginBottom: 'var(--sp-lg)' }}>
         {/* Budget Control */}
@@ -549,6 +558,10 @@ function ProjectEditModal({ project, tasks = [], projectId, onClose }) {
         : ['', '', '', '']
     ),
     excelFilename: project.excelFilename || '',
+    managerPhone: project.managerPhone || '',
+    instagramUrl: project.socialLinks?.instagram || '',
+    websiteUrl: project.socialLinks?.website || '',
+    googleBusinessUrl: project.socialLinks?.googleBusiness || '',
   });
   const [parsedExcel, setParsedExcel] = useState(null); // { fileName, tasks, metadata, diff }
   const [excelParseError, setExcelParseError] = useState('');
@@ -617,6 +630,12 @@ function ProjectEditModal({ project, tasks = [], projectId, onClose }) {
         hasBasement: !!form.hasBasement,
         cameraUrls: (form.cameraUrls || []).filter(u => u.trim() !== ''),
         excelFilename: form.excelFilename || '',
+        managerPhone: (form.managerPhone || '').trim(),
+        socialLinks: {
+          instagram: (form.instagramUrl || '').trim(),
+          website: (form.websiteUrl || '').trim(),
+          googleBusiness: (form.googleBusinessUrl || '').trim(),
+        },
       };
 
       await updateProject(projectId, updateData);
@@ -859,6 +878,36 @@ function ProjectEditModal({ project, tasks = [], projectId, onClose }) {
                   />
                 </div>
               ))}
+            </div>
+          </div>
+
+          {/* Client Portal Branding & WhatsApp */}
+          <div style={{ marginTop: 'var(--sp-md)', paddingTop: 'var(--sp-md)', borderTop: '1px solid var(--hairline)' }}>
+            <label style={{ fontWeight: 700, fontSize: '0.82rem', display: 'block', marginBottom: '4px' }}>
+              🌐 Client Portal Contact &amp; Brand Links <span style={{ fontWeight: 400, color: 'var(--concrete)', fontSize: '0.72rem' }}>(Optional)</span>
+            </label>
+            <p style={{ fontSize: '0.72rem', color: 'var(--concrete)', margin: '0 0 10px 0' }}>
+              Leave social URLs blank to use the global defaults from <code>src/config/brandLinks.js</code>.
+            </p>
+            <div className="form-grid-2">
+              <div className="form-group">
+                <label>Manager WhatsApp Number</label>
+                <input className="form-input" name="managerPhone" value={form.managerPhone} onChange={handleChange} placeholder="e.g. 919876543210" />
+              </div>
+              <div className="form-group">
+                <label>Instagram URL Override</label>
+                <input className="form-input" name="instagramUrl" value={form.instagramUrl} onChange={handleChange} placeholder="https://www.instagram.com/..." />
+              </div>
+            </div>
+            <div className="form-grid-2">
+              <div className="form-group">
+                <label>Website URL Override</label>
+                <input className="form-input" name="websiteUrl" value={form.websiteUrl} onChange={handleChange} placeholder="https://omjiconstruction.com" />
+              </div>
+              <div className="form-group">
+                <label>Google Business URL Override</label>
+                <input className="form-input" name="googleBusinessUrl" value={form.googleBusinessUrl} onChange={handleChange} placeholder="https://g.page/r/..." />
+              </div>
             </div>
           </div>
 

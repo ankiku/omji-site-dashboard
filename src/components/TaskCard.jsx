@@ -7,22 +7,26 @@ import { compressImage } from '../utils/imageUtils';
 
 const STATUSES = ['Not Started', 'In Progress', 'Completed', 'Delayed'];
 
-export default function TaskCard({ task, projectId, canEdit = false, onPhotoClick, phases = [] }) {
+export default function TaskCard({ task, projectId, canEdit = false, onPhotoClick, phases = [], externalPhotos = null }) {
   const [expanded, setExpanded] = useState(false);
   const [notes, setNotes] = useState(task.remarks || '');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
-  const [photos, setPhotos] = useState([]);
+  const [internalPhotos, setInternalPhotos] = useState([]);
   const [showEditor, setShowEditor] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const fileRef = useRef(null);
 
   useEffect(() => {
-    if (!expanded || !projectId || !task.id) return;
-    const unsub = subscribeToTaskPhotos(projectId, task.id, setPhotos);
+    if (!expanded || !projectId || !task.id || externalPhotos !== null) return;
+    const unsub = subscribeToTaskPhotos(projectId, task.id, setInternalPhotos);
     return unsub;
-  }, [expanded, projectId, task.id]);
+  }, [expanded, projectId, task.id, externalPhotos]);
+
+  const photos = externalPhotos !== null
+    ? externalPhotos.filter(p => p.taskId === task.id)
+    : internalPhotos;
 
   // Keep notes in sync with task prop
   useEffect(() => {

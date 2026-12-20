@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import Topbar from '../components/Topbar';
 import { getProjectBySlug, getPublicExpenses, getPublicPayments, getPublicContacts, getPublicMaterials } from '../services/localStorageService';
+import { useToast } from '../contexts/ToastContext';
 
 const fmtAmt = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
 const fmtDate = (d) => {
@@ -19,7 +20,8 @@ const CAT_COLORS = {
 
 export default function PublicLedgerPage() {
   const { slug } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const toast = useToast();
 
   const viewType = searchParams.get('view') || 'expenses'; // 'expenses', 'payments', or 'materials'
   const filterCategory = searchParams.get('category') || '';
@@ -138,7 +140,6 @@ export default function PublicLedgerPage() {
   const matCategories = useMemo(() => [...new Set(materials.filter(m => m.category !== 'Subcontractor Payment').map(m => m.category).filter(Boolean))].sort(), [materials]);
   const matVendors = useMemo(() => [...new Set(materials.filter(m => m.category !== 'Subcontractor Payment' && (m.received||0) > 0 && m.vendor).map(m => m.vendor))].sort(), [materials]);
   const matTotalSpent = filteredMaterials.filter(m => (m.received || 0) > 0).reduce((s, m) => s + (m.received || 0) * (m.rate || 0), 0);
-  const matTotalReceived = filteredMaterials.reduce((s, m) => s + (m.received || 0), 0);
 
   // Material vendor-wise summary
   const matVendorSummary = useMemo(() => {
@@ -200,22 +201,26 @@ export default function PublicLedgerPage() {
     return params.length > 0 ? `${base}&${params.join('&')}` : base;
   };
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(buildShareUrl());
-    alert('Link copied to clipboard!');
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(buildShareUrl());
+      toast.success('Ledger share link copied!');
+    } catch {
+      toast.info('Copy this link from your browser address bar.');
+    }
   };
 
   if (loading) {
-    return (<><Topbar publicMode /><div className="loader"><div className="spinner" /></div></>);
+    return (<div className="client-portal"><Topbar publicMode backTo={`/p/${slug}`} /><div className="loader"><div className="spinner" /></div></div>);
   }
 
   if (notFound) {
-    return (<><Topbar publicMode /><div className="container page" style={{ textAlign: 'center' }}><h2 style={{ marginBottom: 'var(--sp-md)' }}>Project Not Found</h2><p style={{ color: 'var(--concrete)' }}>This share link may be invalid.</p></div></>);
+    return (<div className="client-portal"><Topbar publicMode backTo={`/p/${slug}`} /><div className="container page" style={{ textAlign: 'center' }}><h2 style={{ marginBottom: 'var(--sp-md)' }}>Project Not Found</h2><p style={{ color: 'var(--concrete)' }}>This share link may be invalid.</p></div></div>);
   }
 
   return (
-    <>
-      <Topbar publicMode projectName={project?.name} />
+    <div className="client-portal">
+      <Topbar publicMode projectName={project?.name} project={project} backTo={`/p/${slug}`} backLabel="Portal" />
       <div className="container page">
         <style dangerouslySetInnerHTML={{ __html: `
           .ledger-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: var(--sp-md); margin-bottom: var(--sp-lg); }
@@ -268,7 +273,15 @@ export default function PublicLedgerPage() {
         <div className="ledger-filters">
           <span style={{ fontSize: '.7rem', fontWeight: 700, color: 'var(--concrete)', textTransform: 'uppercase', letterSpacing: '.05em' }}>Filters:</span>
 
-          <select value={viewType} onChange={e => { window.location.href = `/p/${slug}/ledger?view=${e.target.value}`; }} style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid var(--hairline)', fontSize: '.75rem', background: 'var(--paper-2)' }}>
+          <select
+            value={viewType}
+            onChange={e => {
+              const next = new URLSearchParams(searchParams);
+              next.set('view', e.target.value);
+              setSearchParams(next, { replace: true });
+            }}
+            style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid var(--hairline)', fontSize: '.75rem', background: 'var(--paper-2)' }}
+          >
             <option value="expenses">Expense Ledger</option>
             <option value="payments">Payment Ledger</option>
             <option value="materials">Material Ledger</option>
@@ -620,6 +633,6 @@ export default function PublicLedgerPage() {
           Shared from <strong>{project.name}</strong> — Omji Construction Dashboard
         </div>
       </div>
-    </>
+    </div>
   );
 }

@@ -10,13 +10,18 @@ const TEMPLATES = {
   'Tile Work': ['Surface leveling done', 'Layout pattern marked', 'Adhesive mix correct', 'Spacers used', 'Grouting done', 'Cleaning completed'],
 };
 
-export default function QualityChecklist({ projectId, canEdit }) {
-  const [checklists, setChecklists] = useState([]);
+export default function QualityChecklist({ projectId, canEdit, externalChecklists = null }) {
+  const [internalChecklists, setInternalChecklists] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ title: '', activity: '', inspector: '', date: new Date().toISOString().split('T')[0], items: [], notes: '' });
   const [editId, setEditId] = useState(null);
 
-  useEffect(() => { return subscribeToChecklists(projectId, setChecklists); }, [projectId]);
+  useEffect(() => {
+    if (externalChecklists !== null) return;
+    return subscribeToChecklists(projectId, setInternalChecklists);
+  }, [projectId, externalChecklists]);
+
+  const checklists = externalChecklists !== null ? externalChecklists : internalChecklists;
 
   const resetForm = () => { setForm({ title: '', activity: '', inspector: '', date: new Date().toISOString().split('T')[0], items: [], notes: '' }); setEditId(null); setShowForm(false); };
 

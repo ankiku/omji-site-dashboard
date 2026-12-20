@@ -7,11 +7,30 @@ const fs = require('fs');
 
 const multer = require('multer');
 const sharp = require('sharp');
-const { initDb, getProjects, saveProjects, getUsers, saveUsers, getTasks, saveTasks, getPhotos, savePhotos, getModuleData, saveModuleData, deleteProjectData } = require('./db.js');
+const {
+  initDb, getProjects, saveProjects, getUsers, saveUsers,
+  getTasks, saveTasks, getPhotos, savePhotos,
+  getModuleData, saveModuleData, deleteProjectData
+} = require('./db.js');
+const {
+  isBcryptHash, hashPassword, verifyPassword, stripPassword,
+  resolveJwtSecret, isValidProjectId, isAllowedModuleName,
+  sanitizeUploadExt, sanitizeText, escapeHtml,
+  sanitizePublicProject, sanitizePublicContacts, createRateLimiter
+} = require('./security.js');
+const {
+  CLIENT_PAY_TYPES, filterValidTasks, computeProjectInsights,
+  buildWhatsAppDigestText, getEmptyAnalytics
+} = require('./analytics.js');
+const {
+  registerSseClient, broadcastProjectUpdate,
+  generateAndStoreDigest, emitAutomationEvent,
+  startWeeklyDigestScheduler
+} = require('./automation.js');
 
 dotenv.config();
 
-
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(__dirname, 'public', 'uploads');
 
 // Ensure public/uploads directory exists on startup
@@ -31,13 +50,16 @@ app.use(express.json({ limit: '50mb' }));
 app.use('/uploads', express.static(UPLOADS_DIR));
 
 const PORT = process.env.PORT || 5000;
-const JWT_SECRET = process.env.JWT_SECRET || 'omji-site-register-super-secret-key-123';
+const JWT_SECRET = resolveJwtSecret(DATA_DIR);
+
+// Rate limiters for public write endpoints
+const publicWriteLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 20 });
+const publicTrackLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 60 });
 
 // ─── Multer Storage Configuration ───
-// Use memory storage so we can process with sharp before writing to disk
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 } // 50MB file size limit
+  limits: { fileSize: 50 * 1024 * 1024 }
 });
 
 // ─── Image Processing Helper ───
@@ -46,12 +68,12 @@ async function processAndSaveImage(buffer, destDir, baseName) {
   const outputPath = path.join(destDir, outputFilename);
 
   await sharp(buffer)
-    .rotate()                    // auto-rotate based on EXIF orientation
+    .rotate()
     .resize({
       width: 1920,
       height: 1920,
-      fit: 'inside',             // shrink to fit within 1920×1920, keep aspect ratio
-      withoutEnlargement: true   // never upscale
+      fit: 'inside',
+      withoutEnlargement: true
     })
     .webp({ quality: 82 })
     .toFile(outputPath);
@@ -59,27 +81,61 @@ async function processAndSaveImage(buffer, destDir, baseName) {
   return outputFilename;
 }
 
-// ─── Default Admin Seeding ───
-async function seedDefaultAdmin() {
+// ─── Helper to generate IDs ───
+function generateId() {
+  return Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
+}
+
+// ─── Helper to compute public origin ───
+function getRequestOrigin(req) {
+  if (process.env.PUBLIC_APP_URL) return process.env.PUBLIC_APP_URL.replace(/\/$/, '');
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  return host ? `${proto}://${host}` : '';
+}
+
+// ─── Default Admin Seeding & Password Hash Migration ───
+async function seedAndMigrateUsers() {
   const users = await getUsers();
+  let modified = false;
+
   if (users.length === 0) {
+    const initialPassword = process.env.DEFAULT_ADMIN_PASSWORD || 'admin123';
     users.push({
       id: 'admin-001',
       email: 'admin@omji.in',
-      password: 'admin123',
+      password: await hashPassword(initialPassword),
       name: 'Admin',
       role: 'admin',
       assignedProjectIds: []
     });
+    modified = true;
+    console.log('Seeded default admin user: admin@omji.in (hashed)');
+  } else {
+    // Transparently upgrade any legacy plaintext passwords to bcrypt hashes
+    for (const u of users) {
+      if (u.password && !isBcryptHash(u.password)) {
+        u.password = await hashPassword(u.password);
+        modified = true;
+      }
+    }
+    if (modified) {
+      console.log('Migrated legacy user passwords to bcrypt hashes.');
+    }
+  }
+
+  if (modified) {
     await saveUsers(users);
-    console.log('Seeded default admin user: admin@omji.in / admin123');
   }
 }
 
-// Initialize Database on Startup
-initDb().then(seedDefaultAdmin).catch(err => {
-  console.error('Database initialization failed:', err);
-});
+// Initialize Database on Startup & Launch Weekly Digest Scheduler
+initDb()
+  .then(seedAndMigrateUsers)
+  .then(() => startWeeklyDigestScheduler())
+  .catch(err => {
+    console.error('Database initialization failed:', err);
+  });
 
 // ─── Middleware ───
 const authenticateToken = (req, res, next) => {
@@ -101,9 +157,95 @@ const requireAdmin = (req, res, next) => {
   next();
 };
 
-// Helper to generate IDs
-function generateId() {
-  return Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
+const validateProjectIdParam = (req, res, next) => {
+  const { projectId } = req.params;
+  if (!isValidProjectId(projectId)) {
+    return res.status(400).json({ message: 'Invalid project ID' });
+  }
+  next();
+};
+
+const requireProjectAccess = async (req, res, next) => {
+  const { projectId } = req.params;
+  if (!isValidProjectId(projectId)) {
+    return res.status(400).json({ message: 'Invalid project ID' });
+  }
+  if (req.user?.role === 'admin') return next();
+  try {
+    const users = await getUsers();
+    const userObj = users.find(u => u.id === req.user?.id);
+    if (!userObj?.assignedProjectIds?.includes(projectId)) {
+      return res.status(403).json({ message: 'Access denied to this project' });
+    }
+    next();
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// Helper to find project by slug
+async function findProjectBySlug(slug) {
+  if (!slug || typeof slug !== 'string') return null;
+  const projects = await getProjects();
+  return projects.find(p => p.slug === slug) || null;
+}
+
+// Helper to build client-safe snapshot payload
+async function buildPublicSnapshot(project) {
+  const [
+    rawTasks, photos, drawings, curing, sitelog,
+    checklists, payments, paymentSchedule, contacts, clientRequests
+  ] = await Promise.all([
+    getTasks(project.id),
+    getPhotos(project.id),
+    getModuleData('drawings', project.id),
+    getModuleData('curing', project.id),
+    getModuleData('sitelog', project.id),
+    getModuleData('checklists', project.id),
+    getModuleData('payments', project.id),
+    getModuleData('paymentSchedule', project.id),
+    getModuleData('contacts', project.id),
+    getModuleData('clientRequests', project.id),
+  ]);
+
+  const tasks = filterValidTasks(rawTasks).sort((a, b) => (a.order || 0) - (b.order || 0));
+  const sortedPhotos = [...photos].sort((a, b) => new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0));
+  const sortedDrawings = [...drawings].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  const sortedCuring = [...curing].sort((a, b) => new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0));
+  const sortedSiteLogs = [...sitelog].sort((a, b) => new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0));
+  const sortedRequests = [...clientRequests].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  const sortedSchedule = [...paymentSchedule].sort((a, b) => (a.order || 0) - (b.order || 0));
+  const clientPayments = payments
+    .filter(p => CLIENT_PAY_TYPES.includes(p.type))
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+
+  const insights = computeProjectInsights(project, tasks, sortedPhotos, clientPayments, sortedSchedule);
+
+  return {
+    project: sanitizePublicProject(project),
+    tasks,
+    photos: sortedPhotos,
+    drawings: sortedDrawings,
+    curing: sortedCuring,
+    sitelog: sortedSiteLogs,
+    checklists,
+    payments: clientPayments,
+    paymentSchedule: sortedSchedule,
+    contacts: sanitizePublicContacts(contacts),
+    clientRequests: sortedRequests.map(r => ({
+      id: r.id,
+      category: r.category,
+      subject: r.subject,
+      message: r.message,
+      clientName: r.clientName,
+      status: r.status || 'Open',
+      teamReply: r.teamReply || '',
+      repliedAt: r.repliedAt || null,
+      createdAt: r.createdAt,
+    })),
+    insights,
+    lastUpdated: insights.lastUpdated,
+  };
 }
 
 // ─── AUTHENTICATION ROUTES ───
@@ -116,12 +258,20 @@ app.post('/api/auth/login', async (req, res) => {
 
   try {
     const users = await getUsers();
-    const user = users.find(
-      u => u.email.toLowerCase() === email.toLowerCase() && u.password === password
-    );
-
-    if (!user) {
+    const idx = users.findIndex(u => u.email.toLowerCase() === String(email).toLowerCase());
+    if (idx === -1) {
       return res.status(400).json({ message: 'Invalid email or password' });
+    }
+
+    const user = users[idx];
+    const { ok, needsRehash } = await verifyPassword(password, user.password);
+    if (!ok) {
+      return res.status(400).json({ message: 'Invalid email or password' });
+    }
+
+    if (needsRehash) {
+      users[idx].password = await hashPassword(password);
+      await saveUsers(users);
     }
 
     const token = jwt.sign(
@@ -150,7 +300,7 @@ app.post('/api/auth/login', async (req, res) => {
 app.get('/api/users', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const users = await getUsers();
-    res.json(users);
+    res.json(users.map(stripPassword));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -160,14 +310,14 @@ app.post('/api/users', authenticateToken, requireAdmin, async (req, res) => {
   const { email, password, name, role, assignedProjectIds } = req.body;
   try {
     const users = await getUsers();
-    if (users.some(u => u.email.toLowerCase() === email.toLowerCase())) {
+    if (users.some(u => u.email.toLowerCase() === String(email).toLowerCase())) {
       return res.status(400).json({ message: 'A user with this email already exists.' });
     }
 
     const newUser = {
       id: generateId(),
       email,
-      password: password || '123456',
+      password: await hashPassword(password || '123456'),
       name: name || 'User',
       role: role || 'editor',
       assignedProjectIds: assignedProjectIds || []
@@ -175,7 +325,7 @@ app.post('/api/users', authenticateToken, requireAdmin, async (req, res) => {
 
     users.push(newUser);
     await saveUsers(users);
-    res.status(201).json(newUser);
+    res.status(201).json(stripPassword(newUser));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -209,7 +359,7 @@ app.put('/api/users/:userId', authenticateToken, async (req, res) => {
     if (name) users[idx].name = name;
 
     await saveUsers(users);
-    res.json(users[idx]);
+    res.json(stripPassword(users[idx]));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -238,17 +388,23 @@ app.post('/api/users/:userId/change-password', authenticateToken, async (req, re
   if (req.user.role !== 'admin' && req.user.id !== userId) {
     return res.status(403).json({ message: 'Access denied' });
   }
+  if (!newPassword || String(newPassword).length < 4) {
+    return res.status(400).json({ message: 'New password must be at least 4 characters.' });
+  }
 
   try {
     const users = await getUsers();
     const idx = users.findIndex(u => u.id === userId);
     if (idx === -1) return res.status(404).json({ message: 'User not found' });
 
-    if (req.user.role !== 'admin' && users[idx].password !== currentPassword) {
-      return res.status(400).json({ message: 'Current password is incorrect' });
+    if (req.user.role !== 'admin') {
+      const { ok } = await verifyPassword(currentPassword, users[idx].password);
+      if (!ok) {
+        return res.status(400).json({ message: 'Current password is incorrect' });
+      }
     }
 
-    users[idx].password = newPassword;
+    users[idx].password = await hashPassword(newPassword);
     await saveUsers(users);
     res.json({ success: true });
   } catch (err) {
@@ -257,16 +413,19 @@ app.post('/api/users/:userId/change-password', authenticateToken, async (req, re
 });
 
 
-// ─── PROJECTS ROUTES ───
+// ─── DEBUG (ADMIN ONLY) ───
 
-app.get('/api/debug/path', (req, res) => {
+app.get('/api/debug/path', authenticateToken, requireAdmin, (req, res) => {
   res.json({
     cwd: process.cwd(),
     dirname: __dirname,
     home: process.env.HOME || 'Not set',
-    recommendedDataDir: require('path').resolve(__dirname, '../../../omji_data/data')
+    recommendedDataDir: path.resolve(__dirname, '../../../omji_data/data')
   });
 });
+
+
+// ─── PROJECTS ROUTES ───
 
 app.get('/api/projects', authenticateToken, async (req, res) => {
   try {
@@ -299,106 +458,19 @@ app.post('/api/projects', authenticateToken, requireAdmin, async (req, res) => {
   }
 });
 
-app.get('/api/projects/:projectId', authenticateToken, async (req, res) => {
+app.get('/api/projects/:projectId', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId } = req.params;
   try {
     const projects = await getProjects();
     const project = projects.find(p => p.id === projectId);
     if (!project) return res.status(404).json({ message: 'Project not found' });
-    
-    if (req.user.role !== 'admin') {
-      const users = await getUsers();
-      const userObj = users.find(u => u.id === req.user.id);
-      if (!userObj?.assignedProjectIds?.includes(projectId)) {
-        return res.status(403).json({ message: 'Access denied to this project' });
-      }
-    }
-
     res.json(project);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-app.get('/api/public/projects/slug/:slug', async (req, res) => {
-  const { slug } = req.params;
-  try {
-    const projects = await getProjects();
-    const project = projects.find(p => p.slug === slug);
-    if (!project) return res.status(404).json({ message: 'Project not found' });
-    res.json(project);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-// Public routes for shareable expense/payment/contact views
-app.get('/api/public/projects/slug/:slug/expenses', async (req, res) => {
-  const { slug } = req.params;
-  try {
-    const projects = await getProjects();
-    const project = projects.find(p => p.slug === slug);
-    if (!project) return res.status(404).json({ message: 'Project not found' });
-    const data = await getModuleData('expenses', project.id);
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-app.get('/api/public/projects/slug/:slug/payments', async (req, res) => {
-  const { slug } = req.params;
-  try {
-    const projects = await getProjects();
-    const project = projects.find(p => p.slug === slug);
-    if (!project) return res.status(404).json({ message: 'Project not found' });
-    const data = await getModuleData('payments', project.id);
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-app.get('/api/public/projects/slug/:slug/contacts', async (req, res) => {
-  const { slug } = req.params;
-  try {
-    const projects = await getProjects();
-    const project = projects.find(p => p.slug === slug);
-    if (!project) return res.status(404).json({ message: 'Project not found' });
-    const data = await getModuleData('contacts', project.id);
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-app.get('/api/public/projects/slug/:slug/materials', async (req, res) => {
-  const { slug } = req.params;
-  try {
-    const projects = await getProjects();
-    const project = projects.find(p => p.slug === slug);
-    if (!project) return res.status(404).json({ message: 'Project not found' });
-    const data = await getModuleData('materials', project.id);
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-app.get('/api/public/projects/slug/:slug/paymentSchedule', async (req, res) => {
-  const { slug } = req.params;
-  try {
-    const projects = await getProjects();
-    const project = projects.find(p => p.slug === slug);
-    if (!project) return res.status(404).json({ message: 'Project not found' });
-    const data = await getModuleData('paymentSchedule', project.id);
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
-app.put('/api/projects/:projectId', authenticateToken, requireAdmin, async (req, res) => {
+app.put('/api/projects/:projectId', authenticateToken, requireAdmin, validateProjectIdParam, async (req, res) => {
   const { projectId } = req.params;
   const data = req.body;
   try {
@@ -406,15 +478,16 @@ app.put('/api/projects/:projectId', authenticateToken, requireAdmin, async (req,
     const idx = projects.findIndex(p => p.id === projectId);
     if (idx === -1) return res.status(404).json({ message: 'Project not found' });
 
-    projects[idx] = { ...projects[idx], ...data, updatedAt: new Date().toISOString() };
+    projects[idx] = { ...projects[idx], ...data, id: projectId, updatedAt: new Date().toISOString() };
     await saveProjects(projects);
+    broadcastProjectUpdate(projectId, 'project');
     res.json(projects[idx]);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-app.delete('/api/projects/:projectId', authenticateToken, requireAdmin, async (req, res) => {
+app.delete('/api/projects/:projectId', authenticateToken, requireAdmin, validateProjectIdParam, async (req, res) => {
   const { projectId } = req.params;
   try {
     const projects = await getProjects();
@@ -428,9 +501,360 @@ app.delete('/api/projects/:projectId', authenticateToken, requireAdmin, async (r
 });
 
 
-// ─── TASKS ROUTES ───
+// ─── PUBLIC CLIENT PORTAL ROUTES (SLUG-SCOPED & SANITIZED) ───
 
-app.get('/api/projects/:projectId/tasks', async (req, res) => {
+app.get('/api/public/projects/slug/:slug', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    res.json(sanitizePublicProject(project));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Single fast bootstrap snapshot for PublicViewPage (replaces 6x polling loops)
+app.get('/api/public/projects/slug/:slug/snapshot', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    const snapshot = await buildPublicSnapshot(project);
+    res.json(snapshot);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Server-Sent Events (SSE) stream for live zero-polling updates
+app.get('/api/public/projects/slug/:slug/stream', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).end();
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write(`event: connected\ndata: ${JSON.stringify({ projectId: project.id, at: new Date().toISOString() })}\n\n`);
+
+    const unregister = registerSseClient(project.id, res);
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: heartbeat ${Date.now()}\n\n`);
+      } catch {
+        clearInterval(heartbeat);
+        unregister();
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unregister();
+    });
+  } catch {
+    res.status(500).end();
+  }
+});
+
+// Anonymous client engagement tracking
+app.post('/api/public/projects/slug/:slug/track-view', publicTrackLimiter, async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const event = sanitizeText(req.body?.event || 'tab', 20);
+    const tab = sanitizeText(req.body?.tab || 'dashboard', 30);
+
+    const existing = await getModuleData('clientAnalytics', project.id);
+    const record = (Array.isArray(existing) && existing[0]) ? existing[0] : getEmptyAnalytics();
+    const nowIso = new Date().toISOString();
+    const dayKey = nowIso.slice(0, 10);
+
+    if (event === 'open') {
+      record.totalViews = (record.totalViews || 0) + 1;
+      record.dailyViews = record.dailyViews || {};
+      record.dailyViews[dayKey] = (record.dailyViews[dayKey] || 0) + 1;
+      // Trim dailyViews to last 60 days
+      const keys = Object.keys(record.dailyViews).sort();
+      if (keys.length > 60) {
+        keys.slice(0, keys.length - 60).forEach(k => delete record.dailyViews[k]);
+      }
+      record.recentViews = Array.isArray(record.recentViews) ? record.recentViews : [];
+      record.recentViews.unshift({ at: nowIso, tab });
+      record.recentViews = record.recentViews.slice(0, 25);
+    }
+
+    record.lastViewedAt = nowIso;
+    record.lastTab = tab;
+    record.tabCounts = record.tabCounts || {};
+    record.tabCounts[tab] = (record.tabCounts[tab] || 0) + 1;
+
+    await saveModuleData('clientAnalytics', project.id, [record]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Client Drawing Approval / Revision Request
+app.post('/api/public/projects/slug/:slug/drawings/:drawingId/review', publicWriteLimiter, async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const { drawingId } = req.params;
+    const decision = req.body?.decision === 'Approved' ? 'Approved' : (req.body?.decision === 'Revision Requested' ? 'Revision Requested' : null);
+    if (!decision) {
+      return res.status(400).json({ message: 'decision must be "Approved" or "Revision Requested"' });
+    }
+
+    const comment = sanitizeText(req.body?.comment, 600);
+    const reviewerName = sanitizeText(req.body?.reviewerName || project.clientName || 'Client', 120);
+
+    const drawings = await getModuleData('drawings', project.id);
+    const idx = drawings.findIndex(d => d.id === drawingId);
+    if (idx === -1) return res.status(404).json({ message: 'Drawing not found' });
+
+    const nowIso = new Date().toISOString();
+    drawings[idx] = {
+      ...drawings[idx],
+      clientReview: {
+        decision,
+        comment,
+        reviewerName,
+        reviewedAt: nowIso,
+      },
+      status: decision === 'Approved' ? 'Client Approved' : 'Revision Requested',
+      updatedAt: nowIso,
+    };
+
+    await saveModuleData('drawings', project.id, drawings);
+    broadcastProjectUpdate(project.id, 'drawings', { drawingId, decision });
+    emitAutomationEvent(
+      project,
+      'drawing_review',
+      `Client marked drawing "${drawings[idx].title}" as ${decision}${comment ? `: ${comment}` : ''}`,
+      { drawingId, title: drawings[idx].title, decision, reviewerName, comment }
+    );
+
+    res.json(drawings[idx]);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Client Question / Feedback / Snag Request
+app.post('/api/public/projects/slug/:slug/requests', publicWriteLimiter, async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const subject = sanitizeText(req.body?.subject, 120);
+    const message = sanitizeText(req.body?.message, 1200);
+    const category = sanitizeText(req.body?.category || 'General Query', 40);
+    const clientName = sanitizeText(req.body?.clientName || project.clientName || 'Client', 120);
+    const phone = sanitizeText(req.body?.phone || '', 30);
+
+    if (!subject || !message) {
+      return res.status(400).json({ message: 'Subject and message are required.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const record = {
+      id: generateId(),
+      category,
+      subject,
+      message,
+      clientName,
+      phone,
+      status: 'Open',
+      teamReply: '',
+      repliedAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const existing = await getModuleData('clientRequests', project.id);
+    const list = Array.isArray(existing) ? existing : [];
+    list.unshift(record);
+    await saveModuleData('clientRequests', project.id, list);
+
+    broadcastProjectUpdate(project.id, 'clientRequests', { requestId: record.id });
+    emitAutomationEvent(
+      project,
+      'client_request',
+      `New ${category} from ${clientName}: ${subject}`,
+      { requestId: record.id, category, subject, message, clientName }
+    );
+
+    res.status(201).json({
+      id: record.id,
+      category: record.category,
+      subject: record.subject,
+      message: record.message,
+      clientName: record.clientName,
+      status: record.status,
+      teamReply: '',
+      repliedAt: null,
+      createdAt: record.createdAt,
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Existing public routes for shareable ledger URLs (/p/:slug/ledger)
+app.get('/api/public/projects/slug/:slug/expenses', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    res.json(await getModuleData('expenses', project.id));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.get('/api/public/projects/slug/:slug/payments', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    res.json(await getModuleData('payments', project.id));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.get('/api/public/projects/slug/:slug/contacts', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    res.json(await getModuleData('contacts', project.id));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.get('/api/public/projects/slug/:slug/materials', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    res.json(await getModuleData('materials', project.id));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.get('/api/public/projects/slug/:slug/paymentSchedule', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    res.json(await getModuleData('paymentSchedule', project.id));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+
+// ─── ADMIN CLIENT INSIGHTS, REQUESTS & DIGEST AUTOMATION ───
+
+app.get('/api/projects/:projectId/client-insights', authenticateToken, requireProjectAccess, async (req, res) => {
+  const { projectId } = req.params;
+  try {
+    const projects = await getProjects();
+    const project = projects.find(p => p.id === projectId);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const [analyticsRaw, requestsRaw, digestsRaw, drawings, tasks, photos, payments, paymentSchedule] = await Promise.all([
+      getModuleData('clientAnalytics', projectId),
+      getModuleData('clientRequests', projectId),
+      getModuleData('digests', projectId),
+      getModuleData('drawings', projectId),
+      getTasks(projectId),
+      getPhotos(projectId),
+      getModuleData('payments', projectId),
+      getModuleData('paymentSchedule', projectId),
+    ]);
+
+    const analytics = (Array.isArray(analyticsRaw) && analyticsRaw[0]) ? analyticsRaw[0] : getEmptyAnalytics();
+    const requests = [...(Array.isArray(requestsRaw) ? requestsRaw : [])].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    const digests = [...(Array.isArray(digestsRaw) ? digestsRaw : [])].sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    const reviewedDrawings = drawings
+      .filter(d => d.clientReview)
+      .map(d => ({ id: d.id, title: d.title, revision: d.revision, clientReview: d.clientReview }))
+      .sort((a, b) => new Date(b.clientReview?.reviewedAt || 0) - new Date(a.clientReview?.reviewedAt || 0));
+
+    const insights = computeProjectInsights(project, tasks, photos, payments, paymentSchedule);
+    const origin = getRequestOrigin(req);
+    const digestPreview = buildWhatsAppDigestText(project, insights, origin);
+
+    res.json({
+      analytics,
+      requests,
+      reviewedDrawings,
+      digests: digests.slice(0, 10),
+      insights,
+      digestPreview,
+      webhookConfigured: !!(process.env.DIGEST_WEBHOOK_URL || process.env.WHATSAPP_WEBHOOK_URL),
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.put('/api/projects/:projectId/client-requests/:reqId', authenticateToken, requireProjectAccess, async (req, res) => {
+  const { projectId, reqId } = req.params;
+  try {
+    const existing = await getModuleData('clientRequests', projectId);
+    const list = Array.isArray(existing) ? existing : [];
+    const idx = list.findIndex(r => r.id === reqId);
+    if (idx === -1) return res.status(404).json({ message: 'Request not found' });
+
+    const allowedStatus = ['Open', 'In Progress', 'Resolved'];
+    const nextStatus = allowedStatus.includes(req.body?.status) ? req.body.status : list[idx].status;
+    const teamReply = req.body?.teamReply !== undefined ? sanitizeText(req.body.teamReply, 1000) : list[idx].teamReply;
+    const nowIso = new Date().toISOString();
+
+    list[idx] = {
+      ...list[idx],
+      status: nextStatus,
+      teamReply,
+      repliedAt: req.body?.teamReply !== undefined ? nowIso : list[idx].repliedAt,
+      updatedAt: nowIso,
+    };
+
+    await saveModuleData('clientRequests', projectId, list);
+    broadcastProjectUpdate(projectId, 'clientRequests', { requestId: reqId });
+    res.json(list[idx]);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.post('/api/projects/:projectId/digest/generate', authenticateToken, requireProjectAccess, async (req, res) => {
+  const { projectId } = req.params;
+  try {
+    const projects = await getProjects();
+    const project = projects.find(p => p.id === projectId);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const origin = getRequestOrigin(req);
+    const result = await generateAndStoreDigest(project, {
+      origin,
+      trigger: 'manual',
+      sendWebhook: req.body?.sendWebhook !== false,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+
+// ─── TASKS ROUTES (PROTECTED) ───
+
+app.get('/api/projects/:projectId/tasks', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId } = req.params;
   try {
     const tasks = await getTasks(projectId);
@@ -440,7 +864,7 @@ app.get('/api/projects/:projectId/tasks', async (req, res) => {
   }
 });
 
-app.post('/api/projects/:projectId/tasks', authenticateToken, async (req, res) => {
+app.post('/api/projects/:projectId/tasks', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId } = req.params;
   const data = req.body;
   try {
@@ -450,13 +874,14 @@ app.post('/api/projects/:projectId/tasks', authenticateToken, async (req, res) =
     const task = { id, ...data, createdAt: now, updatedAt: now };
     tasks.push(task);
     await saveTasks(projectId, tasks);
+    broadcastProjectUpdate(projectId, 'tasks');
     res.status(201).json(task);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-app.post('/api/projects/:projectId/tasks/batch', authenticateToken, async (req, res) => {
+app.post('/api/projects/:projectId/tasks/batch', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId } = req.params;
   const tasksList = req.body;
   try {
@@ -470,13 +895,14 @@ app.post('/api/projects/:projectId/tasks/batch', authenticateToken, async (req, 
     }));
     tasks.push(...newTasks);
     await saveTasks(projectId, tasks);
+    broadcastProjectUpdate(projectId, 'tasks');
     res.status(201).json(newTasks.map(t => t.id));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-app.put('/api/projects/:projectId/tasks/replace', authenticateToken, async (req, res) => {
+app.put('/api/projects/:projectId/tasks/replace', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId } = req.params;
   const { tasks: tasksList, mode = 'merge' } = req.body || {};
 
@@ -500,6 +926,7 @@ app.put('/api/projects/:projectId/tasks/replace', authenticateToken, async (req,
         };
       });
       await saveTasks(projectId, nextTasks);
+      broadcastProjectUpdate(projectId, 'tasks');
       return res.json({
         mode: 'replace',
         count: nextTasks.length,
@@ -509,7 +936,6 @@ app.put('/api/projects/:projectId/tasks/replace', authenticateToken, async (req,
       });
     }
 
-    // Default 'merge' mode: match by normalized taskNo to preserve IDs, photos, and site progress
     const existingByNo = new Map();
     const normalizeNo = (val) => String(val ?? '').trim().toLowerCase();
 
@@ -567,6 +993,7 @@ app.put('/api/projects/:projectId/tasks/replace', authenticateToken, async (req,
 
     const removed = existingTasks.filter(t => !matchedIds.has(t.id)).length;
     await saveTasks(projectId, nextTasks);
+    broadcastProjectUpdate(projectId, 'tasks');
 
     res.json({
       mode: 'merge',
@@ -580,7 +1007,7 @@ app.put('/api/projects/:projectId/tasks/replace', authenticateToken, async (req,
   }
 });
 
-app.put('/api/projects/:projectId/tasks/:taskId', authenticateToken, async (req, res) => {
+app.put('/api/projects/:projectId/tasks/:taskId', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId, taskId } = req.params;
   const data = req.body;
   try {
@@ -588,20 +1015,36 @@ app.put('/api/projects/:projectId/tasks/:taskId', authenticateToken, async (req,
     const idx = tasks.findIndex(t => t.id === taskId);
     if (idx === -1) return res.status(404).json({ message: 'Task not found' });
 
-    tasks[idx] = { ...tasks[idx], ...data, updatedAt: new Date().toISOString() };
+    const prevStatus = tasks[idx].status;
+    tasks[idx] = { ...tasks[idx], ...data, id: taskId, updatedAt: new Date().toISOString() };
     await saveTasks(projectId, tasks);
+    broadcastProjectUpdate(projectId, 'tasks', { taskId });
+
+    // Optional milestone / delay webhook automation
+    if (data.status && data.status !== prevStatus && (data.status === 'Completed' || data.status === 'Delayed')) {
+      const projects = await getProjects();
+      const project = projects.find(p => p.id === projectId);
+      emitAutomationEvent(
+        project,
+        data.status === 'Completed' ? 'task_completed' : 'task_delayed',
+        `Task "${tasks[idx].activity}" changed from ${prevStatus} to ${data.status}`,
+        { taskId, taskNo: tasks[idx].taskNo, phase: tasks[idx].phase, status: data.status }
+      );
+    }
+
     res.json(tasks[idx]);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-app.delete('/api/projects/:projectId/tasks/:taskId', authenticateToken, async (req, res) => {
+app.delete('/api/projects/:projectId/tasks/:taskId', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId, taskId } = req.params;
   try {
     const tasks = await getTasks(projectId);
     const filtered = tasks.filter(t => t.id !== taskId);
     await saveTasks(projectId, filtered);
+    broadcastProjectUpdate(projectId, 'tasks');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -609,9 +1052,9 @@ app.delete('/api/projects/:projectId/tasks/:taskId', authenticateToken, async (r
 });
 
 
-// ─── PHOTOS ROUTES ───
+// ─── PHOTOS ROUTES (PROTECTED) ───
 
-app.get('/api/projects/:projectId/photos', async (req, res) => {
+app.get('/api/projects/:projectId/photos', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId } = req.params;
   try {
     const photos = await getPhotos(projectId);
@@ -621,7 +1064,7 @@ app.get('/api/projects/:projectId/photos', async (req, res) => {
   }
 });
 
-app.post('/api/projects/:projectId/photos', authenticateToken, async (req, res) => {
+app.post('/api/projects/:projectId/photos', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId } = req.params;
   const { taskId, ...rest } = req.body;
   try {
@@ -631,13 +1074,14 @@ app.post('/api/projects/:projectId/photos', authenticateToken, async (req, res) 
     const photo = { id, taskId, ...rest, createdAt: now };
     photos.unshift(photo);
     await savePhotos(projectId, photos);
+    broadcastProjectUpdate(projectId, 'photos');
     res.status(201).json(photo);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-app.delete('/api/projects/:projectId/photos/:photoId', authenticateToken, async (req, res) => {
+app.delete('/api/projects/:projectId/photos/:photoId', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId, photoId } = req.params;
   try {
     const photos = await getPhotos(projectId);
@@ -646,6 +1090,7 @@ app.delete('/api/projects/:projectId/photos/:photoId', authenticateToken, async 
       return res.status(404).json({ message: 'Photo not found' });
     }
     await savePhotos(projectId, filtered);
+    broadcastProjectUpdate(projectId, 'photos');
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -653,10 +1098,13 @@ app.delete('/api/projects/:projectId/photos/:photoId', authenticateToken, async 
 });
 
 
-// ─── GENERIC SUB-MODULE CRUD ROUTES ───
+// ─── GENERIC SUB-MODULE CRUD ROUTES (PROTECTED & ALLOWLISTED) ───
 
-app.get('/api/projects/:projectId/modules/:moduleName', async (req, res) => {
+app.get('/api/projects/:projectId/modules/:moduleName', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId, moduleName } = req.params;
+  if (!isAllowedModuleName(moduleName)) {
+    return res.status(400).json({ message: 'Invalid module name' });
+  }
   try {
     const data = await getModuleData(moduleName, projectId);
     res.json(data);
@@ -665,8 +1113,11 @@ app.get('/api/projects/:projectId/modules/:moduleName', async (req, res) => {
   }
 });
 
-app.post('/api/projects/:projectId/modules/:moduleName', authenticateToken, async (req, res) => {
+app.post('/api/projects/:projectId/modules/:moduleName', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId, moduleName } = req.params;
+  if (!isAllowedModuleName(moduleName)) {
+    return res.status(400).json({ message: 'Invalid module name' });
+  }
   const record = req.body;
   try {
     const data = await getModuleData(moduleName, projectId);
@@ -675,34 +1126,43 @@ app.post('/api/projects/:projectId/modules/:moduleName', authenticateToken, asyn
     const newRecord = { id, ...record, createdAt: now, updatedAt: now };
     data.push(newRecord);
     await saveModuleData(moduleName, projectId, data);
+    broadcastProjectUpdate(projectId, moduleName);
     res.status(201).json(newRecord);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-app.put('/api/projects/:projectId/modules/:moduleName/:itemId', authenticateToken, async (req, res) => {
+app.put('/api/projects/:projectId/modules/:moduleName/:itemId', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId, moduleName, itemId } = req.params;
+  if (!isAllowedModuleName(moduleName)) {
+    return res.status(400).json({ message: 'Invalid module name' });
+  }
   const recordUpdate = req.body;
   try {
     const data = await getModuleData(moduleName, projectId);
     const idx = data.findIndex(i => i.id === itemId);
     if (idx === -1) return res.status(404).json({ message: 'Record not found' });
 
-    data[idx] = { ...data[idx], ...recordUpdate, updatedAt: new Date().toISOString() };
+    data[idx] = { ...data[idx], ...recordUpdate, id: itemId, updatedAt: new Date().toISOString() };
     await saveModuleData(moduleName, projectId, data);
+    broadcastProjectUpdate(projectId, moduleName);
     res.json(data[idx]);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-app.delete('/api/projects/:projectId/modules/:moduleName/:itemId', authenticateToken, async (req, res) => {
+app.delete('/api/projects/:projectId/modules/:moduleName/:itemId', authenticateToken, requireProjectAccess, async (req, res) => {
   const { projectId, moduleName, itemId } = req.params;
+  if (!isAllowedModuleName(moduleName)) {
+    return res.status(400).json({ message: 'Invalid module name' });
+  }
   try {
     const data = await getModuleData(moduleName, projectId);
     const filtered = data.filter(i => i.id !== itemId);
     await saveModuleData(moduleName, projectId, filtered);
+    broadcastProjectUpdate(projectId, moduleName);
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -721,32 +1181,31 @@ app.post('/api/storage/upload', authenticateToken, upload.single('file'), async 
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
     const baseName = `file-${uniqueSuffix}`;
 
-    // Check if this is an image that we can process
     const mimeType = req.file.mimetype || '';
     const taskId = req.body.taskId || '';
     const isBillUpload = ['expense-bill', 'material-bill', 'payment-bill'].includes(taskId);
     let outputFilename;
-    let fileUrl;
 
     if (isBillUpload) {
-      // Bill uploads: save original file as-is (no compression/conversion)
-      const ext = path.extname(req.file.originalname) || (mimeType.startsWith('image/') ? '.jpg' : '');
+      const ext = sanitizeUploadExt(req.file.originalname, mimeType.startsWith('image/') ? '.jpg' : '');
+      if (!ext) {
+        return res.status(400).json({ message: 'Unsupported file type.' });
+      }
       outputFilename = `${baseName}${ext}`;
       fs.writeFileSync(path.join(UPLOADS_DIR, outputFilename), req.file.buffer);
-    } else if (mimeType.startsWith('image/')) {
-      // Photo uploads: resize + convert to WebP for optimization
+    } else if (mimeType.startsWith('image/') && !mimeType.includes('svg')) {
       outputFilename = await processAndSaveImage(req.file.buffer, UPLOADS_DIR, baseName);
     } else {
-      // Non-image file: save as-is
-      const ext = path.extname(req.file.originalname) || '';
+      const ext = sanitizeUploadExt(req.file.originalname);
+      if (!ext) {
+        return res.status(400).json({ message: 'Unsupported file type.' });
+      }
       outputFilename = `${baseName}${ext}`;
       fs.writeFileSync(path.join(UPLOADS_DIR, outputFilename), req.file.buffer);
     }
 
-    fileUrl = `/uploads/${outputFilename}`;
-
     res.json({
-      url: fileUrl,
+      url: `/uploads/${outputFilename}`,
       filename: outputFilename,
       originalName: req.file.originalname,
       size: req.file.size
@@ -760,6 +1219,12 @@ app.post('/api/storage/upload', authenticateToken, upload.single('file'), async 
 
 // ─── DATA IMPORT / EXPORT BACKUP ROUTES ───
 
+const BACKUP_MODULES = [
+  'expenses', 'sitelog', 'materials', 'labour', 'payments', 'paymentSchedule',
+  'drawings', 'checklists', 'issues', 'contacts', 'meetings', 'curing',
+  'clientRequests', 'clientAnalytics', 'digests'
+];
+
 app.post('/api/backup/import', authenticateToken, requireAdmin, async (req, res) => {
   const backup = req.body;
   if (!backup || typeof backup !== 'object' || !Array.isArray(backup.projects)) {
@@ -770,30 +1235,32 @@ app.post('/api/backup/import', authenticateToken, requireAdmin, async (req, res)
     await saveProjects(backup.projects);
 
     if (Array.isArray(backup.users)) {
-      await saveUsers(backup.users);
+      const hashedUsers = [];
+      for (const u of backup.users) {
+        hashedUsers.push({
+          ...u,
+          password: u.password && !isBcryptHash(u.password) ? await hashPassword(u.password) : u.password
+        });
+      }
+      await saveUsers(hashedUsers);
     }
 
     if (backup.tasks && typeof backup.tasks === 'object') {
       for (const pid of Object.keys(backup.tasks)) {
-        await saveTasks(pid, backup.tasks[pid]);
+        if (isValidProjectId(pid)) await saveTasks(pid, backup.tasks[pid]);
       }
     }
 
     if (backup.photos && typeof backup.photos === 'object') {
       for (const pid of Object.keys(backup.photos)) {
-        await savePhotos(pid, backup.photos[pid]);
+        if (isValidProjectId(pid)) await savePhotos(pid, backup.photos[pid]);
       }
     }
 
-    const allModules = [
-      'expenses', 'sitelog', 'materials', 'labour', 'payments', 'paymentSchedule',
-      'drawings', 'checklists', 'issues', 'contacts', 'meetings', 'curing'
-    ];
-
-    for (const modName of allModules) {
+    for (const modName of BACKUP_MODULES) {
       if (backup[modName] && typeof backup[modName] === 'object') {
         for (const pid of Object.keys(backup[modName])) {
-          await saveModuleData(modName, pid, backup[modName][pid]);
+          if (isValidProjectId(pid)) await saveModuleData(modName, pid, backup[modName][pid]);
         }
       }
     }
@@ -808,29 +1275,22 @@ app.get('/api/backup/export', authenticateToken, requireAdmin, async (req, res) 
   try {
     const projects = await getProjects();
     const users = await getUsers();
-    
+
     const tasks = {};
     const photos = {};
-    
-    const modulesList = [
-      'expenses', 'sitelog', 'materials', 'labour', 'payments', 'paymentSchedule',
-      'drawings', 'checklists', 'issues', 'contacts', 'meetings', 'curing'
-    ];
-
     const moduleData = {};
-    modulesList.forEach(m => { moduleData[m] = {}; });
+    BACKUP_MODULES.forEach(m => { moduleData[m] = {}; });
 
     for (const p of projects) {
       tasks[p.id] = await getTasks(p.id);
       photos[p.id] = await getPhotos(p.id);
-      
-      for (const m of modulesList) {
+      for (const m of BACKUP_MODULES) {
         moduleData[m][p.id] = await getModuleData(m, p.id);
       }
     }
 
     res.json({
-      version: '2.0',
+      version: '2.1',
       exportedAt: new Date().toISOString(),
       projects,
       users,
@@ -843,13 +1303,71 @@ app.get('/api/backup/export', authenticateToken, requireAdmin, async (req, res) 
   }
 });
 
-// Serve static frontend
-app.use(express.static(path.join(__dirname, '../dist')));
-app.use(express.static('dist')); // Fallback if run from root
-// app.use(express.static('../dist')); // Satisfy Hostinger AI regex
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, '../dist/index.html'));
+
+// ─── STATIC FRONTEND & DYNAMIC OPENGRAPH PREVIEWS FOR /p/:slug ───
+
+const DIST_DIR = fs.existsSync(path.join(__dirname, '../dist/index.html'))
+  ? path.join(__dirname, '../dist')
+  : path.resolve('dist');
+const INDEX_HTML_PATH = path.join(DIST_DIR, 'index.html');
+
+function injectOpenGraphTags(html, { title, description, image, url }) {
+  const safeTitle = escapeHtml(title);
+  const safeDesc = escapeHtml(description);
+  const safeImg = escapeHtml(image);
+  const safeUrl = escapeHtml(url);
+
+  const metaBlock = `
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Omji Construction" />
+    <meta property="og:title" content="${safeTitle}" />
+    <meta property="og:description" content="${safeDesc}" />
+    <meta property="og:image" content="${safeImg}" />
+    <meta property="og:url" content="${safeUrl}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${safeTitle}" />
+    <meta name="twitter:description" content="${safeDesc}" />
+    <meta name="twitter:image" content="${safeImg}" />
+  `;
+
+  return html
+    .replace(/<title>.*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace('</head>', `${metaBlock}\n  </head>`);
+}
+
+app.get(['/p/:slug', '/p/:slug/ledger'], async (req, res, next) => {
+  if (!fs.existsSync(INDEX_HTML_PATH)) return next();
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    let html = fs.readFileSync(INDEX_HTML_PATH, 'utf-8');
+    if (project) {
+      const [tasks, photos] = await Promise.all([getTasks(project.id), getPhotos(project.id)]);
+      const insights = computeProjectInsights(project, tasks, photos, [], []);
+      const origin = getRequestOrigin(req);
+      const isLedger = req.path.endsWith('/ledger');
+      const title = isLedger
+        ? `${project.name} — Ledger | Omji Construction`
+        : `${project.name} — ${insights.percentComplete}% Complete | Omji Construction`;
+      const description = isLedger
+        ? `Live transparent project ledger for ${project.name} by Omji Construction.`
+        : `${insights.healthLabel} · ${insights.completed}/${insights.total} tasks completed · ${insights.photoCount} site photos. View live schedule, drawings, curing log & payments.`;
+      const imgPath = insights.latestPhotoUrl || '/logo.jpg';
+      const image = imgPath.startsWith('http') ? imgPath : `${origin}${imgPath}`;
+      const url = `${origin}${req.originalUrl}`;
+      html = injectOpenGraphTags(html, { title, description, image, url });
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch {
+    next();
+  }
 });
+
+app.use(express.static(DIST_DIR));
+app.get('*', (req, res) => {
+  res.sendFile(INDEX_HTML_PATH);
+});
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Server listening on http://0.0.0.0:${PORT}`);
 });

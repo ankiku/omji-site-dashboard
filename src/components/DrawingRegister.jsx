@@ -18,13 +18,16 @@ const DOC_TYPES = [
   'Other'
 ];
 
-export default function DrawingRegister({ projectId, canEdit, project }) {
-  const [drawings, setDrawings] = useState([]);
-  const [loading, setLoading] = useState(true);
+export default function DrawingRegister({ projectId, canEdit, project, externalDrawings = null, onClientReview = null }) {
+  const [internalDrawings, setInternalDrawings] = useState([]);
+  const [loading, setLoading] = useState(externalDrawings === null);
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [showWizardForDrawing, setShowWizardForDrawing] = useState(null);
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [reviewForm, setReviewForm] = useState({ decision: 'Approved', reviewerName: project?.clientName || '', comment: '' });
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const [form, setForm] = useState({
     title: '',
     type: 'Architectural (ARC)',
@@ -83,11 +86,45 @@ export default function DrawingRegister({ projectId, canEdit, project }) {
   const drawingZones = getDrawingZonesList();
 
   useEffect(() => {
+    if (externalDrawings !== null) return;
     return subscribeToDrawings(projectId, (data) => {
-      setDrawings(data);
+      setInternalDrawings(data);
       setLoading(false);
     });
-  }, [projectId]);
+  }, [projectId, externalDrawings]);
+
+  const drawings = externalDrawings !== null ? externalDrawings : internalDrawings;
+  const isLoading = externalDrawings === null && loading;
+
+  const isPreviewableImage = (url) => {
+    if (!url) return false;
+    if (url.startsWith('data:image')) return true;
+    return /\.(webp|png|jpe?g|gif)(\?|$)/i.test(url);
+  };
+
+  const handleOpenReview = (e, d) => {
+    e.stopPropagation();
+    setReviewTarget(d);
+    setReviewForm({
+      decision: d.clientReview?.decision || 'Approved',
+      reviewerName: d.clientReview?.reviewerName || project?.clientName || '',
+      comment: d.clientReview?.comment || ''
+    });
+  };
+
+  const handleSubmitReview = async (e) => {
+    e.preventDefault();
+    if (!onClientReview || !reviewTarget) return;
+    setReviewSubmitting(true);
+    try {
+      await onClientReview(reviewTarget.id, reviewForm);
+      toast.success(`Drawing marked as ${reviewForm.decision}`);
+      setReviewTarget(null);
+    } catch (err) {
+      toast.error(err.message || 'Could not submit review');
+    }
+    setReviewSubmitting(false);
+  };
 
   const resetForm = () => {
     setForm({
@@ -280,7 +317,7 @@ export default function DrawingRegister({ projectId, canEdit, project }) {
         </div>
       )}
 
-      {loading ? (
+      {isLoading ? (
         <div style={{ display: 'flex', justifyContent: 'center', padding: '40px' }}>
           <div className="spinner" style={{ width: 24, height: 24 }} />
         </div>
@@ -299,7 +336,7 @@ export default function DrawingRegister({ projectId, canEdit, project }) {
             onMouseLeave={e => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = 'none'; }}
           >
             <div style={{ height: '140px', background: 'var(--paper-2)', position: 'relative', overflow: 'hidden', borderBottom: '1px solid var(--hairline)' }}>
-              {d.fileUrl && d.fileUrl.startsWith('data:image') ? (
+              {isPreviewableImage(d.fileUrl) ? (
                 <img src={d.fileUrl} alt={d.title} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
               ) : (
                 <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: 'var(--concrete)' }}>
@@ -325,6 +362,34 @@ export default function DrawingRegister({ projectId, canEdit, project }) {
                 {d.revision && <span style={{ background: 'var(--paper-2)', padding: '2px 6px', borderRadius: '4px' }}>{d.revision}</span>}
               </div>
 
+              {d.clientReview && (
+                <div style={{
+                  marginTop: 8,
+                  padding: '5px 8px',
+                  borderRadius: '6px',
+                  fontSize: '0.67rem',
+                  fontWeight: 600,
+                  background: d.clientReview.decision === 'Approved' ? 'var(--green-light)' : 'var(--amber-light)',
+                  color: d.clientReview.decision === 'Approved' ? 'var(--green)' : 'var(--amber)',
+                }}>
+                  {d.clientReview.decision === 'Approved' ? '✓ Client Approved' : '✎ Revision Requested'}
+                  {d.clientReview.comment ? ` — ${d.clientReview.comment}` : ''}
+                </div>
+              )}
+
+              {onClientReview && !canEdit && (
+                <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px dashed var(--hairline)' }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={(e) => handleOpenReview(e, d)}
+                    style={{ width: '100%', padding: '5px 8px', fontSize: '0.7rem', justifyContent: 'center' }}
+                  >
+                    {d.clientReview ? 'Update Sign-off' : 'Approve / Request Revision'}
+                  </button>
+                </div>
+              )}
+
               {canEdit && (
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 12, paddingTop: 10, borderTop: '1px dashed var(--hairline)' }}>
                   <button 
@@ -346,6 +411,69 @@ export default function DrawingRegister({ projectId, canEdit, project }) {
           </div>
         ))}
       </div>
+      {reviewTarget && (
+        <div className="modal-overlay" onClick={() => setReviewTarget(null)}>
+          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <h3>Review Drawing Sheet</h3>
+              <button className="modal-close" onClick={() => setReviewTarget(null)}>✕</button>
+            </div>
+            <form onSubmit={handleSubmitReview}>
+              <div style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--ink)', marginBottom: 12 }}>
+                {reviewTarget.title} {reviewTarget.revision ? `(${reviewTarget.revision})` : ''}
+              </div>
+              <div className="form-group">
+                <label>Decision</label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => setReviewForm(p => ({ ...p, decision: 'Approved' }))}
+                    className={`btn btn-sm ${reviewForm.decision === 'Approved' ? 'btn-primary' : 'btn-outline'}`}
+                    style={{ justifyContent: 'center', borderColor: reviewForm.decision === 'Approved' ? 'var(--green)' : undefined, background: reviewForm.decision === 'Approved' ? 'var(--green)' : undefined }}
+                  >
+                    ✓ Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReviewForm(p => ({ ...p, decision: 'Revision Requested' }))}
+                    className={`btn btn-sm ${reviewForm.decision === 'Revision Requested' ? 'btn-primary' : 'btn-outline'}`}
+                    style={{ justifyContent: 'center', borderColor: reviewForm.decision === 'Revision Requested' ? 'var(--amber)' : undefined, background: reviewForm.decision === 'Revision Requested' ? 'var(--amber)' : undefined }}
+                  >
+                    ✎ Request Revision
+                  </button>
+                </div>
+              </div>
+              <div className="form-group">
+                <label>Your Name</label>
+                <input
+                  className="form-input"
+                  value={reviewForm.reviewerName}
+                  onChange={e => setReviewForm(p => ({ ...p, reviewerName: e.target.value }))}
+                  placeholder="Client name"
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label>Comments (optional)</label>
+                <textarea
+                  className="form-textarea"
+                  rows={3}
+                  value={reviewForm.comment}
+                  onChange={e => setReviewForm(p => ({ ...p, comment: e.target.value }))}
+                  placeholder="Share any approval notes or changes needed..."
+                />
+              </div>
+              <div className="modal-actions">
+                <button type="submit" className="btn btn-primary" disabled={reviewSubmitting}>
+                  {reviewSubmitting ? 'Submitting...' : 'Submit Sign-off'}
+                </button>
+                <button type="button" className="btn btn-outline" onClick={() => setReviewTarget(null)}>Cancel</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {showWizardForDrawing && (
         <ScheduleGeneratorModal
           projectId={projectId}

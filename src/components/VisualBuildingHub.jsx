@@ -3,16 +3,19 @@ import { subscribeToPhotos } from '../services/localStorageService';
 import { formatDate } from '../utils/helpers';
 import StatusBadge from './StatusBadge';
 
-export default function VisualBuildingHub({ tasks, drawings = [], projectId, project, onPhotoClick }) {
+export default function VisualBuildingHub({ tasks, drawings = [], projectId, project, onPhotoClick, externalPhotos = null }) {
   const floorsCount = project?.floorsCount || 1;
   const [activeZone, setActiveZone] = useState('floor-0');
-  const [photos, setPhotos] = useState([]);
+  const [internalPhotos, setInternalPhotos] = useState([]);
   const [hoveredZone, setHoveredZone] = useState(null);
   const [detailTab, setDetailTab] = useState('tasks');
 
   useEffect(() => {
-    return subscribeToPhotos(projectId, setPhotos);
-  }, [projectId]);
+    if (externalPhotos !== null) return;
+    return subscribeToPhotos(projectId, setInternalPhotos);
+  }, [projectId, externalPhotos]);
+
+  const photos = externalPhotos !== null ? externalPhotos : internalPhotos;
 
   const getFloorName = (i) => ['Ground Floor','First Floor','Second Floor','Third Floor','Fourth Floor','Fifth Floor','Sixth Floor','Seventh Floor','Eighth Floor'][i] || `Floor ${i}`;
   const getFloorKeywords = (i) => {

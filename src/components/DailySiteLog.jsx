@@ -17,10 +17,10 @@ const ACTIVITY_OPTIONS = [
   'Site Cleanup'
 ];
 
-export default function DailySiteLog({ projectId, canEdit }) {
+export default function DailySiteLog({ projectId, canEdit, externalLogs = null }) {
   const toast = useToast();
   const { confirm, dialog } = useConfirmDialog();
-  const [logs, setLogs] = useState([]);
+  const [internalLogs, setInternalLogs] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -44,8 +44,11 @@ export default function DailySiteLog({ projectId, canEdit }) {
   });
 
   useEffect(() => {
-    return subscribeToSiteLogs(projectId, setLogs);
-  }, [projectId]);
+    if (externalLogs !== null) return;
+    return subscribeToSiteLogs(projectId, setInternalLogs);
+  }, [projectId, externalLogs]);
+
+  const logs = externalLogs !== null ? externalLogs : internalLogs;
 
   const resetForm = () => {
     setForm({

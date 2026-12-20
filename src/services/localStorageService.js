@@ -90,6 +90,93 @@ export async function getPublicPaymentSchedule(slug) {
   return res.json();
 }
 
+export async function getPublicSnapshot(slug) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/snapshot`);
+  if (!res.ok) return null;
+  return res.json();
+}
+
+export function subscribeToPublicStream(slug, onUpdate, onStatusChange) {
+  if (typeof EventSource === 'undefined') {
+    onStatusChange?.('polling');
+    return () => {};
+  }
+  const source = new EventSource(`${API_URL}/public/projects/slug/${slug}/stream`);
+  source.addEventListener('connected', () => onStatusChange?.('live'));
+  source.addEventListener('project-update', (evt) => {
+    try {
+      const payload = JSON.parse(evt.data);
+      onUpdate?.(payload);
+    } catch {
+      onUpdate?.({ type: 'update' });
+    }
+  });
+  source.onopen = () => onStatusChange?.('live');
+  source.onerror = () => onStatusChange?.('reconnecting');
+  return () => {
+    source.close();
+  };
+}
+
+export async function trackPublicView(slug, payload) {
+  try {
+    await fetch(`${API_URL}/public/projects/slug/${slug}/track-view`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {})
+    });
+  } catch {
+    // Non-critical telemetry
+  }
+}
+
+export async function submitDrawingReview(slug, drawingId, review) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/drawings/${drawingId}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(review)
+  });
+  if (!res.ok) {
+    let msg = 'Failed to submit review';
+    try { const b = await res.json(); if (b?.message) msg = b.message; } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function submitClientRequest(slug, requestData) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/requests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(requestData)
+  });
+  if (!res.ok) {
+    let msg = 'Failed to send message';
+    try { const b = await res.json(); if (b?.message) msg = b.message; } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+// ─── Admin Client Insights & Digest Automation ───
+export async function getClientInsights(projectId) {
+  return apiRequest(`/projects/${projectId}/client-insights`);
+}
+
+export async function updateClientRequest(projectId, reqId, data) {
+  return apiRequest(`/projects/${projectId}/client-requests/${reqId}`, {
+    method: 'PUT',
+    body: JSON.stringify(data)
+  });
+}
+
+export async function generateProjectDigest(projectId, options = {}) {
+  return apiRequest(`/projects/${projectId}/digest/generate`, {
+    method: 'POST',
+    body: JSON.stringify(options)
+  });
+}
+
 export async function getAllProjects() {
   return apiRequest('/projects');
 }
@@ -124,7 +211,10 @@ export function subscribeToProject(projectId, callback) {
     }
   };
   poll();
-  const interval = setInterval(poll, 4000);
+  const interval = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    poll();
+  }, 4000);
   return () => {
     active = false;
     clearInterval(interval);
@@ -202,7 +292,10 @@ export function subscribeToTasks(projectId, callback) {
     }
   };
   poll();
-  const interval = setInterval(poll, 3000);
+  const interval = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    poll();
+  }, 3000);
   return () => {
     active = false;
     clearInterval(interval);
@@ -275,7 +368,10 @@ export function subscribeToPhotos(projectId, callback) {
     }
   };
   poll();
-  const interval = setInterval(poll, 4000);
+  const interval = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    poll();
+  }, 4000);
   return () => {
     active = false;
     clearInterval(interval);
@@ -322,7 +418,10 @@ function createModuleCRUD(prefix) {
       }
     };
     poll();
-    const interval = setInterval(poll, 4000);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      poll();
+    }, 4000);
     return () => {
       active = false;
       clearInterval(interval);
