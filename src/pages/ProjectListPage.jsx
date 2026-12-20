@@ -190,6 +190,7 @@ export default function ProjectListPage() {
         <div className={viewMode === 'grid' ? 'projects-grid' : 'projects-list'}>
           {filtered.map((project, index) => {
             const stats = projectStats[project.id] || { percentComplete: 0, delayed: 0, total: 0, completed: 0, inProgress: 0 };
+            const hasExcel = project.excelFilename ? '📊' : '';
             return (
               <Link key={project.id} to={`/projects/${project.id}`} style={{ textDecoration: 'none', color: 'inherit' }}>
                 <div className={`project-card ${viewMode} color-${index % 5}`}>

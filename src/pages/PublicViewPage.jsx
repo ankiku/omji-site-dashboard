@@ -13,7 +13,7 @@ import DrawingRegister from '../components/DrawingRegister';
 import PublicPaymentView from '../components/PublicPaymentView';
 import {
   getProjectBySlug, subscribeToTasks, subscribeToPhotos, subscribeToDrawings,
-  getPublicPayments, getPublicContacts
+  getPublicPayments, getPublicContacts, getPublicPaymentSchedule
 } from '../services/localStorageService';
 import {
   formatDate, computeProjectStats, getPhases,
@@ -28,6 +28,7 @@ export default function PublicViewPage() {
   const [drawings, setDrawings] = useState([]);
   const [payments, setPayments] = useState([]);
   const [contacts, setContacts] = useState([]);
+  const [paymentSchedule, setPaymentSchedule] = useState([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -35,7 +36,7 @@ export default function PublicViewPage() {
   const [lightbox, setLightbox] = useState(null);
 
   useEffect(() => {
-    let unsub1, unsub2, unsub3;
+    let unsub1, unsub2, unsub3, pubInterval;
     async function load() {
       const p = await getProjectBySlug(slug);
       if (!p) {
@@ -49,12 +50,23 @@ export default function PublicViewPage() {
       unsub1 = subscribeToTasks(p.id, setTasks);
       unsub2 = subscribeToPhotos(p.id, setPhotos);
       unsub3 = subscribeToDrawings(p.id, setDrawings);
-      // Load payments and contacts via public (no-auth) endpoints
-      getPublicPayments(slug).then(setPayments);
-      getPublicContacts(slug).then(setContacts);
+
+      // Load payments, contacts, and paymentSchedule with live polling
+      const pollPublicData = () => {
+        getPublicPayments(slug).then(setPayments);
+        getPublicContacts(slug).then(setContacts);
+        getPublicPaymentSchedule(slug).then(data => setPaymentSchedule(data || []));
+      };
+      pollPublicData();
+      pubInterval = setInterval(pollPublicData, 4000);
     }
     load();
-    return () => { unsub1?.(); unsub2?.(); unsub3?.(); };
+    return () => {
+      unsub1?.();
+      unsub2?.();
+      unsub3?.();
+      if (pubInterval) clearInterval(pubInterval);
+    };
   }, [slug]);
 
   useEffect(() => {
@@ -303,6 +315,7 @@ export default function PublicViewPage() {
               payments={payments}
               contacts={contacts}
               project={project}
+              paymentSchedule={paymentSchedule}
             />
           )}
 

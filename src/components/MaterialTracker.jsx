@@ -1,10 +1,10 @@
-import { useState, useEffect, useMemo } from 'react';
+﻿import { useState, useEffect, useMemo } from 'react';
 import { addMaterial, updateMaterial, deleteMaterial, subscribeToMaterials, uploadPhoto, addPayment, updatePayment, subscribeToPayments } from '../services/localStorageService';
 import { useToast } from '../contexts/ToastContext';
 import { useConfirmDialog } from './ConfirmDialog';
 import { exportTableToPDF } from '../utils/pdfExporter';
 
-const DEFAULT_UNITS = ['Bags', 'Tonnes', 'CFT', 'SqFt', 'RFT', 'Nos', 'Trips', 'Litres', 'Kg', 'Brass', 'm³', 'Other'];
+const DEFAULT_UNITS = ['Bags', 'Tonnes', 'CFT', 'SqFt', 'RFT', 'Nos', 'Trips', 'Litres', 'Kg', 'Brass', 'mÂ³', 'Other'];
 const DEFAULT_CATEGORIES = ['Cement', 'Steel/TMT', 'Sand', 'Aggregate', 'Bricks', 'Blocks', 'RMC', 'Wood', 'Tiles', 'Paint', 'Plumbing', 'Electrical', 'Hardware', 'Other'];
 const RMC_GRADES = ['M5', 'M10', 'M15', 'M20', 'M25', 'M30'];
 const TX_TYPES = ['Receipt', 'Consumption', 'Subcontractor Payment'];
@@ -80,7 +80,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     name: '', category: 'Cement', unit: 'Bags', txType: 'Receipt',
     quantity: '', rate: '', vendor: '', date: new Date().toISOString().split('T')[0],
     notes: '', billUrls: [], rmcGrade: 'M25', subcontractorName: '', subcontractorAmount: '',
-    paymentResponsibility: 'None', contactId: ''
+    paymentResponsibility: 'Omji', contactId: ''
   });
 
   const [form, setForm] = useState(emptyForm());
@@ -124,19 +124,21 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
       if (amt <= 0) { toast.error('Amount must be > 0'); return; }
       let linkedPaymentId = form.linkedPaymentId;
 
-      if (form.paymentResponsibility !== 'None' && form.contactId && amt > 0) {
+      if (form.paymentResponsibility && form.paymentResponsibility !== 'None' && amt > 0) {
         const isClientDirect = form.paymentResponsibility === 'Client';
+        const subName = form.subcontractorName || (contacts.find(c => c.id === form.contactId)?.name) || 'Subcontractor';
         const paymentData = {
-          milestone: `Subcontractor Payment: ${form.subcontractorName || 'Unknown'}`,
-          type: isClientDirect ? 'Client Direct Payment (to Vendor)' : 'Vendor',
+          milestone: `Subcontractor Payment: ${subName}`,
+          type: isClientDirect ? 'Client Direct Payment (to Vendor)' : 'Contractor Disbursement',
           amount: String(amt),
           paidAmount: '0',
           status: 'Pending',
-          dueDate: form.date,
+          dueDate: form.date || new Date().toISOString().split('T')[0],
           paidDate: '',
           linkedPhase: '',
-          contactId: isClientDirect ? '' : form.contactId,
-          vendorContactId: isClientDirect ? form.contactId : '',
+          contactId: isClientDirect ? '' : (form.contactId || ''),
+          vendorContactId: isClientDirect ? (form.contactId || '') : '',
+          notes: form.notes || `Subcontractor: ${subName}`,
           billUrls: form.billUrls || [],
           order: String(Date.now()).slice(-5)
         };
@@ -144,11 +146,17 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         try {
           if (linkedPaymentId) {
             const existing = payments.find(p => p.id === linkedPaymentId);
-            if (existing) {
-               await updatePayment(projectId, linkedPaymentId, { ...existing, ...paymentData, paidAmount: existing.paidAmount, status: existing.status });
-            } else {
-               await updatePayment(projectId, linkedPaymentId, paymentData);
-            }
+            const currentBills = form.billUrls || [];
+            const existingBills = existing?.billUrls || [];
+            const mergedBills = [...new Set([...existingBills, ...currentBills])];
+            const updatedData = {
+              ...(existing || {}),
+              ...paymentData,
+              paidAmount: existing?.paidAmount || '0',
+              status: existing?.status || 'Pending',
+              billUrls: currentBills.length > 0 ? currentBills : mergedBills
+            };
+            await updatePayment(projectId, linkedPaymentId, updatedData);
           } else {
             const newPay = await addPayment(projectId, paymentData);
             linkedPaymentId = typeof newPay === 'object' ? newPay.id : newPay;
@@ -161,7 +169,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
       const data = {
         name: `Subcontractor: ${form.subcontractorName || 'Payment'}`,
         category: 'Subcontractor Payment',
-        unit: '₹',
+        unit: 'â‚¹',
         date: form.date,
         notes: form.notes,
         vendor: form.subcontractorName,
@@ -185,42 +193,48 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     const qty = parseFloat(form.quantity) || 0;
     if (qty <= 0) { toast.error('Quantity must be > 0'); return; }
 
-    const effectiveName = form.category === 'RMC' ? `RMC — ${form.rmcGrade}` : form.name;
+    const effectiveName = form.category === 'RMC' ? `RMC â€” ${form.rmcGrade}` : form.name;
     const totalAmount = qty * (parseFloat(form.rate) || 0);
 
     let linkedPaymentId = form.linkedPaymentId;
 
-    if (form.txType === 'Receipt' && form.paymentResponsibility !== 'None' && form.contactId && totalAmount > 0) {
+    if (form.txType === 'Receipt' && form.paymentResponsibility && form.paymentResponsibility !== 'None') {
       const isClientDirect = form.paymentResponsibility === 'Client';
+      const vendorName = form.vendor || (contacts.find(c => c.id === form.contactId)?.name) || 'Supplier';
+      const payAmt = totalAmount > 0 ? String(totalAmount) : '0';
       const paymentData = {
-        milestone: `Material Bill: ${effectiveName} (${qty} ${form.unit})`,
-        type: isClientDirect ? 'Client Direct Payment (to Vendor)' : 'Vendor',
-        amount: String(totalAmount),
+        milestone: `Material Bill: ${effectiveName}${qty ? ` (${qty} ${form.unit})` : ''}`,
+        type: isClientDirect ? 'Client Direct Payment (to Vendor)' : 'Vendor Disbursement',
+        amount: payAmt,
         paidAmount: '0',
         status: 'Pending',
-        dueDate: form.date,
+        dueDate: form.date || new Date().toISOString().split('T')[0],
         paidDate: '',
         linkedPhase: '',
-        contactId: isClientDirect ? '' : form.contactId,
-        vendorContactId: isClientDirect ? form.contactId : '',
+        contactId: isClientDirect ? '' : (form.contactId || ''),
+        vendorContactId: isClientDirect ? (form.contactId || '') : '',
+        notes: `Vendor: ${vendorName}${form.notes ? ` · ${form.notes}` : ''}`,
         billUrls: form.billUrls || [],
         order: String(Date.now()).slice(-5)
       };
 
       try {
         if (linkedPaymentId) {
-          // If we already have a linked payment, update it
-          // Let's retrieve existing to not overwrite paidAmount/status if possible?
-          // Since we might not have it loaded synchronously, we just update core fields.
           const existing = payments.find(p => p.id === linkedPaymentId);
-          if (existing) {
-             await updatePayment(projectId, linkedPaymentId, { ...existing, ...paymentData, paidAmount: existing.paidAmount, status: existing.status });
-          } else {
-             await updatePayment(projectId, linkedPaymentId, paymentData);
-          }
+          const currentBills = form.billUrls || [];
+          const existingBills = existing?.billUrls || [];
+          const mergedBills = [...new Set([...existingBills, ...currentBills])];
+          const updatedData = {
+            ...(existing || {}),
+            ...paymentData,
+            paidAmount: existing?.paidAmount || '0',
+            status: existing?.status || 'Pending',
+            billUrls: currentBills.length > 0 ? currentBills : mergedBills
+          };
+          await updatePayment(projectId, linkedPaymentId, updatedData);
         } else {
           const newPay = await addPayment(projectId, paymentData);
-          linkedPaymentId = newPay.id;
+          linkedPaymentId = typeof newPay === 'object' ? newPay.id : newPay;
         }
       } catch (err) {
         console.error('Failed to create/update linked payment', err);
@@ -230,7 +244,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     const data = {
       name: effectiveName,
       category: form.category,
-      unit: form.category === 'RMC' ? 'm³' : form.unit,
+      unit: form.category === 'RMC' ? 'mÂ³' : form.unit,
       rmcGrade: form.category === 'RMC' ? form.rmcGrade : undefined,
       date: form.date,
       notes: form.notes,
@@ -304,7 +318,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     toast.success('Material ledger link copied!');
   };
 
-  // ─── Computed stats ───
+  // â”€â”€â”€ Computed stats â”€â”€â”€
   const { stockItems, totalSpent, totalSubPaid, catBreakdown, lowStock, vendorBreakdown, materialKPIs } = useMemo(() => {
     const sm = {};
     const vb = {};
@@ -441,7 +455,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     });
   }, [filteredTx, txSort]);
 
-  const fmtAmt = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
+  const fmtAmt = (n) => 'â‚¹' + Number(n || 0).toLocaleString('en-IN');
   const catEntries = Object.entries(catBreakdown).sort((a, b) => b[1] - a[1]);
   const maxCatVal = catEntries.length ? catEntries[0][1] : 1;
 
@@ -466,7 +480,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     if (sortKey === key) setSortDir(d => d === 'asc' ? 'desc' : 'asc');
     else { setSortKey(key); setSortDir('asc'); }
   };
-  const SortIcon = ({ k }) => sortKey === k ? <span style={{ marginLeft: 2 }}>{sortDir === 'asc' ? '▲' : '▼'}</span> : null;
+  const SortIcon = ({ k }) => sortKey === k ? <span style={{ marginLeft: 2 }}>{sortDir === 'asc' ? 'â–²' : 'â–¼'}</span> : null;
 
   const rcDonut = useMemo(() => {
     const tR = materials.filter(m => m.category !== 'Subcontractor Payment').reduce((s, m) => s + (m.received || 0), 0);
@@ -494,10 +508,10 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
 
   // KPI highlight items
   const kpiHighlights = [
-    { key: 'Bricks', label: 'Bricks', emoji: '🧱', unit: 'Nos' },
-    { key: 'Sand', label: 'Sand', emoji: '🏜️', unit: 'Tonnes' },
-    { key: 'Aggregate', label: 'Aggregate', emoji: '🪨', unit: 'Tonnes' },
-    { key: 'Cement', label: 'Cement', emoji: '🏗️', unit: 'Bags' },
+    { key: 'Bricks', label: 'Bricks', emoji: 'ðŸ§±', unit: 'Nos' },
+    { key: 'Sand', label: 'Sand', emoji: 'ðŸœï¸', unit: 'Tonnes' },
+    { key: 'Aggregate', label: 'Aggregate', emoji: 'ðŸª¨', unit: 'Tonnes' },
+    { key: 'Cement', label: 'Cement', emoji: 'ðŸ—ï¸', unit: 'Bags' },
   ];
 
   return (
@@ -560,16 +574,16 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         }
       `}} />
 
-      {/* ── Header ── */}
+      {/* â”€â”€ Header â”€â”€ */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--sp-lg)', flexWrap: 'wrap', gap: 10 }}>
         <div>
-          <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--ink)', marginBottom: 2, fontFamily: 'var(--font-display)' }}>📦 Material Control &amp; Inventory</h2>
-          <p style={{ fontSize: '.72rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)' }}>{materials.length} transactions · {stockItems.length} unique materials{totalSubPaid > 0 ? ` · ${fmtAmt(totalSubPaid)} to subcontractors` : ''}</p>
+          <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--ink)', marginBottom: 2, fontFamily: 'var(--font-display)' }}>ðŸ“¦ Material Control &amp; Inventory</h2>
+          <p style={{ fontSize: '.72rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)' }}>{materials.length} transactions Â· {stockItems.length} unique materials{totalSubPaid > 0 ? ` Â· ${fmtAmt(totalSubPaid)} to subcontractors` : ''}</p>
         </div>
         {canEdit && <button className="btn btn-primary btn-sm" onClick={() => { setForm(emptyForm()); setShowForm(true); }}>+ Record Transaction</button>}
       </div>
 
-      {/* ── Material KPI Highlights (Bricks / Sand / Aggregate / Cement / RMC by grade) ── */}
+      {/* â”€â”€ Material KPI Highlights (Bricks / Sand / Aggregate / Cement / RMC by grade) â”€â”€ */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: 'var(--sp-lg)' }}>
         {kpiHighlights.map(h => {
           const val = materialKPIs[h.key]?.total || 0;
@@ -578,7 +592,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
               <span style={{ fontSize: '1.4rem' }}>{h.emoji}</span>
               <div>
                 <div style={{ fontSize: '.62rem', fontWeight: 700, color: 'var(--concrete)', textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}>{h.label}</div>
-                <div style={{ fontSize: '1.1rem', fontWeight: 800, color: val > 0 ? 'var(--ink)' : 'var(--concrete)', fontFamily: 'var(--font-display)' }}>{val > 0 ? val.toFixed(1) : '—'}</div>
+                <div style={{ fontSize: '1.1rem', fontWeight: 800, color: val > 0 ? 'var(--ink)' : 'var(--concrete)', fontFamily: 'var(--font-display)' }}>{val > 0 ? val.toFixed(1) : 'â€”'}</div>
                 <div style={{ fontSize: '.6rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)' }}>{h.unit} received</div>
               </div>
             </div>
@@ -589,18 +603,18 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
           const val = materialKPIs[`RMC_${g}`]?.total || 0;
           return (
             <div key={g} className="mt-kpi-hi" style={{ borderColor: 'var(--blue)' }}>
-              <span style={{ fontSize: '1.4rem' }}>🏭</span>
+              <span style={{ fontSize: '1.4rem' }}>ðŸ­</span>
               <div>
                 <div style={{ fontSize: '.62rem', fontWeight: 700, color: 'var(--concrete)', textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}>RMC {g}</div>
                 <div style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--ink)', fontFamily: 'var(--font-display)' }}>{val.toFixed(1)}</div>
-                <div style={{ fontSize: '.6rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)' }}>m³ received</div>
+                <div style={{ fontSize: '.6rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)' }}>mÂ³ received</div>
               </div>
             </div>
           );
         })}
       </div>
 
-      {/* ── Summary KPIs ── */}
+      {/* â”€â”€ Summary KPIs â”€â”€ */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: 'var(--sp-lg)' }}>
         <div className="mt-kpi">
           <div className="mt-kpi-accent" style={{ background: 'var(--grad-gold)' }} />
@@ -628,25 +642,25 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         </div>
       </div>
 
-      {/* ── Low Stock Banner ── */}
+      {/* â”€â”€ Low Stock Banner â”€â”€ */}
       {lowStock.length > 0 && (
         <div style={{ background: 'var(--rust-light)', border: '1px solid var(--rust)', borderRadius: 'var(--radius-sm)', padding: '12px 16px', marginBottom: 'var(--sp-lg)', display: 'flex', alignItems: 'center', gap: 12 }}>
-          <span style={{ fontSize: '1.2rem' }}>⚠️</span>
+          <span style={{ fontSize: '1.2rem' }}>âš ï¸</span>
           <div>
-            <div style={{ fontSize: '.78rem', fontWeight: 700, color: 'var(--rust)' }}>Reorder Alert — {lowStock.length} material(s) running low</div>
-            <div style={{ fontSize: '.7rem', color: 'var(--rust)', opacity: .8, marginTop: 2 }}>{lowStock.map(s => `${s.name} (${(s.totalReceived - s.totalConsumed).toFixed(1)} ${s.unit} left)`).join(' · ')}</div>
+            <div style={{ fontSize: '.78rem', fontWeight: 700, color: 'var(--rust)' }}>Reorder Alert â€” {lowStock.length} material(s) running low</div>
+            <div style={{ fontSize: '.7rem', color: 'var(--rust)', opacity: .8, marginTop: 2 }}>{lowStock.map(s => `${s.name} (${(s.totalReceived - s.totalConsumed).toFixed(1)} ${s.unit} left)`).join(' Â· ')}</div>
           </div>
         </div>
       )}
 
-      {/* ── Dashboard View Tabs ── */}
+      {/* â”€â”€ Dashboard View Tabs â”€â”€ */}
       <div style={{ display: 'flex', gap: 6, marginBottom: 'var(--sp-md)', flexWrap: 'wrap' }}>
-        {[{ id: 'stock', label: '📋 Stock Ledger' }, { id: 'vendor', label: '🏢 By Vendor' }, { id: 'charts', label: '📊 Charts' }].map(v => (
+        {[{ id: 'stock', label: 'ðŸ“‹ Stock Ledger' }, { id: 'vendor', label: 'ðŸ¢ By Vendor' }, { id: 'charts', label: 'ðŸ“Š Charts' }].map(v => (
           <button key={v.id} className={`mt-view-tab ${activeView === v.id ? 'active' : ''}`} onClick={() => setActiveView(v.id)}>{v.label}</button>
         ))}
       </div>
 
-      {/* ── Stock Ledger View ── */}
+      {/* â”€â”€ Stock Ledger View â”€â”€ */}
       {activeView === 'stock' && (
         <div className="mt-stock-layout" style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 'var(--sp-md)', marginBottom: 'var(--sp-lg)', alignItems: 'start' }}>
           {sortedStock.length > 0 && (() => {
@@ -658,7 +672,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
             });
             return (
               <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '16px', overflow: 'auto', maxHeight: '500px' }}>
-                <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 12 }}>📋 Live Stock Ledger — {sortedStock.length} items</div>
+                <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 12 }}>ðŸ“‹ Live Stock Ledger â€” {sortedStock.length} items</div>
                 {/* Header */}
                 <div className="mt-stock-row" style={{ fontWeight: 700, fontSize: '.6rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', textTransform: 'uppercase', letterSpacing: '.04em', borderBottom: '2px solid var(--hairline)', paddingBottom: 8, marginBottom: 8 }}>
                   <span></span>
@@ -701,10 +715,10 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         </div>
       )}
 
-      {/* ── Vendor View ── */}
+      {/* â”€â”€ Vendor View â”€â”€ */}
       {activeView === 'vendor' && (
         <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '20px', marginBottom: 'var(--sp-lg)' }}>
-          <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 14 }}>🏢 Material &amp; Payment by Vendor</div>
+          <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 14 }}>ðŸ¢ Material &amp; Payment by Vendor</div>
           {vendorEntries.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '30px', color: 'var(--concrete)', fontSize: '.8rem' }}>No vendor data yet. Add receipts with a vendor name.</div>
           ) : (
@@ -717,7 +731,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: '.82rem', color: 'var(--ink)' }}>{vendor}</div>
                     <div style={{ fontSize: '.65rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginTop: 2 }}>
-                      {data.isSubcontractor ? '🔧 Subcontractor' : `📦 ${data.qty?.toFixed(1)} units · ${data.entries || 0} entries`}
+                      {data.isSubcontractor ? 'ðŸ”§ Subcontractor' : `ðŸ“¦ ${data.qty?.toFixed(1)} units Â· ${data.entries || 0} entries`}
                     </div>
                     {/* Bar */}
                     <div style={{ height: 4, background: 'var(--hairline)', borderRadius: 2, marginTop: 4, overflow: 'hidden' }}>
@@ -735,12 +749,12 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         </div>
       )}
 
-      {/* ── Charts View ── */}
+      {/* â”€â”€ Charts View â”€â”€ */}
       {activeView === 'charts' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 'var(--sp-md)', marginBottom: 'var(--sp-lg)' }}>
           {/* Category cost bar */}
           <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '16px' }}>
-            <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 12 }}>💰 Cost by Category</div>
+            <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 12 }}>ðŸ’° Cost by Category</div>
             {catEntries.length === 0 ? <div style={{ color: 'var(--concrete)', fontSize: '.8rem', textAlign: 'center', padding: 20 }}>No data</div> : catEntries.map(([cat, val]) => (
               <div key={cat} className="mt-bar-row">
                 <span style={{ width: 70, fontSize: '.62rem', fontWeight: 600, color: 'var(--ink)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cat}</span>
@@ -754,7 +768,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
 
           {/* Vendor cost bar */}
           <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '16px' }}>
-            <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 12 }}>🏢 Spend by Vendor</div>
+            <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 12 }}>ðŸ¢ Spend by Vendor</div>
             {vendorEntries.length === 0 ? <div style={{ color: 'var(--concrete)', fontSize: '.8rem', textAlign: 'center', padding: 20 }}>No vendor data</div> : vendorEntries.slice(0, 8).map(([vendor, data]) => (
               <div key={vendor} className="mt-bar-row">
                 <span style={{ width: 70, fontSize: '.62rem', fontWeight: 600, color: 'var(--ink)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{vendor}</span>
@@ -768,7 +782,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
 
           {/* Receipt vs Consumption Donut */}
           <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '16px', textAlign: 'center' }}>
-            <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 12 }}>📊 Flow Analysis</div>
+            <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 12 }}>ðŸ“Š Flow Analysis</div>
             <svg viewBox="0 0 80 80" width="100" height="100" style={{ margin: '0 auto', display: 'block' }}>
               <circle cx="40" cy="40" r="30" fill="none" stroke="var(--green)" strokeWidth="10" strokeDasharray={`${rcDonut.rPct * 1.884} ${188.4 - rcDonut.rPct * 1.884}`} transform="rotate(-90 40 40)" />
               <circle cx="40" cy="40" r="30" fill="none" stroke="var(--rust)" strokeWidth="10" strokeDasharray={`${rcDonut.cPct * 1.884} ${188.4 - rcDonut.cPct * 1.884}`} strokeDashoffset={`-${rcDonut.rPct * 1.884}`} transform="rotate(-90 40 40)" />
@@ -783,30 +797,30 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         </div>
       )}
 
-      {/* ── Purchase Summary Panel ── */}
+      {/* â”€â”€ Purchase Summary Panel â”€â”€ */}
       <div className="mt-summary-panel">
         <div className="mt-summary-header" onClick={() => setShowSummary(s => !s)}>
           <div style={{ display:'flex', alignItems:'center', gap:10 }}>
-            <span style={{ fontSize:'1rem' }}>📊</span>
+            <span style={{ fontSize:'1rem' }}>ðŸ“Š</span>
             <div>
               <div style={{ fontSize:'.78rem', fontWeight:700, color:'var(--ink)' }}>Purchase Summary</div>
               <div style={{ fontSize:'.62rem', color:'var(--concrete)', fontFamily:'var(--font-mono)', marginTop:1 }}>Total purchased per vendor & per material</div>
             </div>
           </div>
-          <span style={{ fontSize:'.8rem', color:'var(--concrete)', transition:'transform .2s', transform: showSummary ? 'rotate(180deg)' : 'rotate(0deg)' }}>▼</span>
+          <span style={{ fontSize:'.8rem', color:'var(--concrete)', transition:'transform .2s', transform: showSummary ? 'rotate(180deg)' : 'rotate(0deg)' }}>â–¼</span>
         </div>
         {showSummary && (
           <div>
             <div className="mt-summary-tabs">
-              <button className={`mt-summary-tab ${summaryTab === 'vendor' ? 'active' : ''}`} onClick={() => setSummaryTab('vendor')}>🏢 Vendor-wise</button>
-              <button className={`mt-summary-tab ${summaryTab === 'material' ? 'active' : ''}`} onClick={() => setSummaryTab('material')}>📦 Material-wise</button>
+              <button className={`mt-summary-tab ${summaryTab === 'vendor' ? 'active' : ''}`} onClick={() => setSummaryTab('vendor')}>ðŸ¢ Vendor-wise</button>
+              <button className={`mt-summary-tab ${summaryTab === 'material' ? 'active' : ''}`} onClick={() => setSummaryTab('material')}>ðŸ“¦ Material-wise</button>
             </div>
             <div style={{ maxHeight:350, overflowY:'auto' }}>
               {summaryTab === 'vendor' && vendorSummary.map((v, i) => (
                 <div key={i} className="mt-summary-card">
                   <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center' }}>
                     <div>
-                      <div style={{ fontSize:'.82rem', fontWeight:700, color:'var(--ink)' }}>🏢 {v.vendor}</div>
+                      <div style={{ fontSize:'.82rem', fontWeight:700, color:'var(--ink)' }}>ðŸ¢ {v.vendor}</div>
                       <div style={{ fontSize:'.62rem', color:'var(--concrete)', fontFamily:'var(--font-mono)', marginTop:2 }}>{v.txCount} purchase(s)</div>
                     </div>
                     <div style={{ textAlign:'right' }}>
@@ -815,7 +829,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                   </div>
                   <div className="mt-summary-sub">
                     {Object.entries(v.items).map(([mat, d]) => (
-                      <span key={mat} className="mt-summary-sub-item">{mat}: {d.qty > 0 ? d.qty.toFixed(1) + ' — ' : ''}{fmtAmt(d.cost)}</span>
+                      <span key={mat} className="mt-summary-sub-item">{mat}: {d.qty > 0 ? d.qty.toFixed(1) + ' â€” ' : ''}{fmtAmt(d.cost)}</span>
                     ))}
                   </div>
                 </div>
@@ -830,7 +844,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                         <span style={{ fontSize:'.58rem', fontWeight:600, padding:'2px 6px', borderRadius:4, background:(CAT_COLORS[m.category]||'#ccc')+'18', color:CAT_COLORS[m.category]||'var(--concrete)' }}>{m.category}</span>
                         <span style={{ fontSize:'.82rem', fontWeight:700, color:'var(--ink)' }}>{m.name}</span>
                       </div>
-                      <div style={{ fontSize:'.62rem', color:'var(--concrete)', fontFamily:'var(--font-mono)', marginTop:2 }}>Total purchased: <strong style={{ color:'var(--green)' }}>{m.totalQty.toFixed(1)} {m.unit}</strong> · {m.txCount} receipt(s)</div>
+                      <div style={{ fontSize:'.62rem', color:'var(--concrete)', fontFamily:'var(--font-mono)', marginTop:2 }}>Total purchased: <strong style={{ color:'var(--green)' }}>{m.totalQty.toFixed(1)} {m.unit}</strong> Â· {m.txCount} receipt(s)</div>
                     </div>
                     <div style={{ textAlign:'right' }}>
                       <div style={{ fontSize:'.9rem', fontWeight:800, color:'var(--ink)', fontFamily:'var(--font-mono)' }}>{fmtAmt(m.totalCost)}</div>
@@ -839,7 +853,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                   {Object.keys(m.vendors).length > 0 && (
                     <div className="mt-summary-sub">
                       {Object.entries(m.vendors).map(([vn, d]) => (
-                        <span key={vn} className="mt-summary-sub-item">🏢 {vn}: {d.qty.toFixed(1)} {m.unit} — {fmtAmt(d.cost)}</span>
+                        <span key={vn} className="mt-summary-sub-item">ðŸ¢ {vn}: {d.qty.toFixed(1)} {m.unit} â€” {fmtAmt(d.cost)}</span>
                       ))}
                     </div>
                   )}
@@ -851,14 +865,14 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         )}
       </div>
 
-      {/* ── Transaction Log ── */}
+      {/* â”€â”€ Transaction Log â”€â”€ */}
       <div style={{ background: 'var(--paper)', border: '1px solid var(--hairline)', borderRadius: 'var(--radius)', padding: '16px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
           <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)' }}>Transaction Ledger ({filteredTx.length})</div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-            <button onClick={handleExportPDF} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: 'var(--gold-light)', color: 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>📄 PDF</button>
-            {project?.slug && <button onClick={handleShare} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: 'var(--gold-light)', color: 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>🔗 Share</button>}
-            <button onClick={() => setShowSummary(s => !s)} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: showSummary ? 'var(--gold)' : 'var(--gold-light)', color: showSummary ? '#fff' : 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>📊 Summary</button>
+            <button onClick={handleExportPDF} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: 'var(--gold-light)', color: 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>ðŸ“„ PDF</button>
+            {project?.slug && <button onClick={handleShare} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: 'var(--gold-light)', color: 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>ðŸ”— Share</button>}
+            <button onClick={() => setShowSummary(s => !s)} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: showSummary ? 'var(--gold)' : 'var(--gold-light)', color: showSummary ? '#fff' : 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>ðŸ“Š Summary</button>
             <input value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search..." style={{ padding: '5px 10px', border: '1px solid var(--hairline)', borderRadius: 6, fontSize: '.75rem', fontFamily: 'var(--font-body)', width: 130, background: 'var(--paper-2)' }} />
             {['All', 'Receipt', 'Consumption', 'SubPayment'].map(t => (
               <button key={t} onClick={() => setFilterType(t)} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: filterType === t ? '1.5px solid var(--ink)' : '1.5px solid var(--hairline)', background: filterType === t ? 'var(--ink)' : 'var(--paper)', color: filterType === t ? '#fff' : 'var(--concrete)', fontFamily: 'var(--font-mono)', textTransform: 'uppercase', letterSpacing: '.04em', transition: 'all .15s' }}>
@@ -886,18 +900,18 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
           </select>
           <span style={{ fontSize:'.62rem', fontWeight:700, color:'var(--concrete)', textTransform:'uppercase', letterSpacing:'.05em', fontFamily:'var(--font-mono)', marginLeft:8 }}>Sort:</span>
           <select className="mt-filter-select" value={txSort} onChange={e => setTxSort(e.target.value)}>
-            <option value="date-desc">Date: New → Old</option>
-            <option value="date-asc">Date: Old → New</option>
-            <option value="name-asc">Name: A → Z</option>
-            <option value="name-desc">Name: Z → A</option>
-            <option value="total-desc">Total: High → Low</option>
-            <option value="total-asc">Total: Low → High</option>
+            <option value="date-desc">Date: New â†’ Old</option>
+            <option value="date-asc">Date: Old â†’ New</option>
+            <option value="name-asc">Name: A â†’ Z</option>
+            <option value="name-desc">Name: Z â†’ A</option>
+            <option value="total-desc">Total: High â†’ Low</option>
+            <option value="total-asc">Total: Low â†’ High</option>
           </select>
           {(filterCategory || filterVendor || filterPayable) && (
             <>
-              {filterCategory && <span className="mt-active-filter">📂 {filterCategory} <button onClick={() => setFilterCategory('')}>✕</button></span>}
-              {filterVendor && <span className="mt-active-filter">🏢 {filterVendor} <button onClick={() => setFilterVendor('')}>✕</button></span>}
-              {filterPayable && <span className="mt-active-filter">💳 {filterPayable} <button onClick={() => setFilterPayable('')}>✕</button></span>}
+              {filterCategory && <span className="mt-active-filter">ðŸ“‚ {filterCategory} <button onClick={() => setFilterCategory('')}>âœ•</button></span>}
+              {filterVendor && <span className="mt-active-filter">ðŸ¢ {filterVendor} <button onClick={() => setFilterVendor('')}>âœ•</button></span>}
+              {filterPayable && <span className="mt-active-filter">ðŸ’³ {filterPayable} <button onClick={() => setFilterPayable('')}>âœ•</button></span>}
               <button className="mt-clear-filters" onClick={() => { setFilterCategory(''); setFilterVendor(''); setFilterPayable(''); }}>Clear All</button>
             </>
           )}
@@ -941,16 +955,16 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                           {m.paymentResponsibility === 'Client' ? 'Client Direct Payment (to Vendor)' : 'Vendor Disbursement'}
                         </span>
                       )}
-                      {m.vendor && <span>🏢 Vendor: {m.vendor}</span>}
-                      {m.date && <span>📅 Date: {m.date}</span>}
-                      {m.notes && <span>📝 {m.notes}</span>}
+                      {m.vendor && <span>ðŸ¢ Vendor: {m.vendor}</span>}
+                      {m.date && <span>ðŸ“… Date: {m.date}</span>}
+                      {m.notes && <span>ðŸ“ {m.notes}</span>}
                       {m.billUrls && m.billUrls.length > 0 && (
                         <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                           {m.billUrls.map((url, i) => {
                             const isPdf = url.toLowerCase().endsWith('.pdf');
                             return (
                               <span key={i} style={{ color: 'var(--gold-dark)', cursor: 'pointer', fontSize: '0.65rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 3, background: 'var(--gold-light)', padding: '2px 6px', borderRadius: 4, border: '1px solid var(--gold)' }} onClick={() => window.open(url, '_blank')}>
-                                {isPdf ? '📄 PDF' : '🖼️ Image'} {m.billUrls.length > 1 ? i + 1 : ''}
+                                {isPdf ? 'ðŸ“„ PDF' : 'ðŸ–¼ï¸ Image'} {m.billUrls.length > 1 ? i + 1 : ''}
                               </span>
                             );
                           })}
@@ -969,12 +983,12 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                       )}
                       {txAmt > 0 && (
                         <div style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--ink)' }}>
-                          ₹{Number(txAmt).toLocaleString('en-IN')}
+                          â‚¹{Number(txAmt).toLocaleString('en-IN')}
                         </div>
                       )}
                       {isR && m.rate > 0 && (
                         <div className="mono" style={{ fontSize: '0.65rem', color: 'var(--concrete)' }}>
-                          @ ₹{Number(m.rate).toLocaleString('en-IN')}/{m.unit}
+                          @ â‚¹{Number(m.rate).toLocaleString('en-IN')}/{m.unit}
                         </div>
                       )}
                     </div>
@@ -992,13 +1006,13 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         </div>
       </div>
 
-      {/* ── Form Modal ── */}
+      {/* â”€â”€ Form Modal â”€â”€ */}
       {showForm && (
         <div className="modal-overlay" onClick={resetForm}>
           <div className="modal-content modal-lg" onClick={e => e.stopPropagation()} style={{ maxWidth: 600 }}>
             <div className="modal-header">
               <h3>{editId ? 'Edit' : 'Record'} Material Transaction</h3>
-              <button className="modal-close" onClick={resetForm}>✕</button>
+              <button className="modal-close" onClick={resetForm}>âœ•</button>
             </div>
             <form onSubmit={handleSubmit}>
               {/* Transaction Type */}
@@ -1008,7 +1022,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                   {TX_TYPES.map(t => (
                     <label key={t} style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', padding: '8px 14px', borderRadius: 8, border: form.txType === t ? '2px solid var(--ink)' : '1.5px solid var(--hairline)', background: form.txType === t ? 'var(--gold-light)' : 'var(--paper)', fontWeight: form.txType === t ? 700 : 500, fontSize: '.82rem', transition: 'all .15s' }}>
                       <input type="radio" name="txType" checked={form.txType === t} onChange={() => setForm(p => ({ ...p, txType: t }))} style={{ display: 'none' }} />
-                      {t === 'Receipt' ? '📥 Receipt (GRN)' : t === 'Consumption' ? '📤 Consumption' : '🔧 Subcontractor Pay'}
+                      {t === 'Receipt' ? 'ðŸ“¥ Receipt (GRN)' : t === 'Consumption' ? 'ðŸ“¤ Consumption' : 'ðŸ”§ Subcontractor Pay'}
                     </label>
                   ))}
                 </div>
@@ -1020,17 +1034,20 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                   <div className="form-grid-3">
                     <div className="form-group">
                       <label>Subcontractor Name *</label>
-                      <select className="form-select" value={form.contactId} onChange={e => {
-                        const cid = e.target.value;
-                        const cname = vendorContacts.find(c => c.id === cid)?.name || '';
-                        setForm(p => ({ ...p, contactId: cid, subcontractorName: cname }));
-                      }} required>
-                        <option value="">-- Select Subcontractor --</option>
-                        {vendorContacts.map(c => <option key={c.id} value={c.id}>{c.name} — {c.company || c.role}</option>)}
-                      </select>
+                      {vendorContacts.length > 0 && (
+                        <select className="form-select" style={{ marginBottom: 4 }} value={form.contactId} onChange={e => {
+                          const cid = e.target.value;
+                          const cname = vendorContacts.find(c => c.id === cid)?.name || '';
+                          setForm(p => ({ ...p, contactId: cid, subcontractorName: cname || p.subcontractorName }));
+                        }}>
+                          <option value="">-- Select Contact or enter name below --</option>
+                          {vendorContacts.map(c => <option key={c.id} value={c.id}>{c.name} — {c.company || c.role}</option>)}
+                        </select>
+                      )}
+                      <input className="form-input" value={form.subcontractorName} onChange={e => setForm(p => ({ ...p, subcontractorName: e.target.value }))} placeholder="Enter Subcontractor name..." required />
                     </div>
                     <div className="form-group">
-                      <label>Amount Paid (₹) *</label>
+                      <label>Amount Paid (â‚¹) *</label>
                       <input className="form-input" type="number" min="0.01" step="any" value={form.subcontractorAmount} onChange={e => setForm(p => ({ ...p, subcontractorAmount: e.target.value }))} required />
                     </div>
                     <div className="form-group">
@@ -1044,7 +1061,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                   </div>
                   {form.paymentResponsibility !== 'None' && (
                     <div style={{ background: 'var(--paper-2)', padding: '10px 12px', borderRadius: '6px', border: '1px dashed var(--gold)', fontSize: '0.72rem', color: 'var(--concrete)', marginBottom: '14px', marginTop: '-4px' }}>
-                      💡 A <strong>{form.paymentResponsibility === 'Omji' ? 'Contractor Disbursement' : 'Client Direct Payment'}</strong> ledger entry will be automatically generated and linked to this bill.
+                      ðŸ’¡ A <strong>{form.paymentResponsibility === 'Omji' ? 'Contractor Disbursement' : 'Client Direct Payment'}</strong> ledger entry will be automatically generated and linked to this bill.
                     </div>
                   )}
                   <div className="form-grid-2">
@@ -1061,7 +1078,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                       <select className="form-select" value={form.category} onChange={e => {
                         const val = e.target.value;
                         if (val === '__custom__') { setShowCustomCatForm(true); return; }
-                        const newUnit = val === 'RMC' ? 'm³' : form.unit;
+                        const newUnit = val === 'RMC' ? 'mÂ³' : form.unit;
                         setForm(p => ({ ...p, category: val, unit: newUnit, name: val === 'RMC' ? '' : p.name }));
                       }}>
                         {allCategories.map(c => <option key={c} value={c}>{c}</option>)}
@@ -1071,7 +1088,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                         <div style={{ marginTop: 6, display: 'flex', gap: 6 }}>
                           <input className="form-input" style={{ flex: 1, fontSize: '.78rem' }} value={customCatInput} onChange={e => setCustomCatInput(e.target.value)} placeholder="New category name" onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), handleAddCustomCategory())} />
                           <button type="button" className="btn btn-primary btn-sm" onClick={handleAddCustomCategory}>Add</button>
-                          <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowCustomCatForm(false)}>✕</button>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowCustomCatForm(false)}>âœ•</button>
                         </div>
                       )}
                     </div>
@@ -1095,7 +1112,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                     <div className="form-group">
                       <label>Unit</label>
                       {form.category === 'RMC' ? (
-                        <input className="form-input" value="m³" readOnly style={{ background: 'var(--paper-2)', color: 'var(--concrete)' }} />
+                        <input className="form-input" value="mÂ³" readOnly style={{ background: 'var(--paper-2)', color: 'var(--concrete)' }} />
                       ) : (
                         <select className="form-select" value={form.unit} onChange={e => {
                           const val = e.target.value;
@@ -1110,7 +1127,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                         <div style={{ marginTop: 6, display: 'flex', gap: 6 }}>
                           <input className="form-input" style={{ flex: 1, fontSize: '.78rem' }} value={customUnitInput} onChange={e => setCustomUnitInput(e.target.value)} placeholder="New unit" onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), handleAddCustomUnit())} />
                           <button type="button" className="btn btn-primary btn-sm" onClick={handleAddCustomUnit}>Add</button>
-                          <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowCustomUnitForm(false)}>✕</button>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowCustomUnitForm(false)}>âœ•</button>
                         </div>
                       )}
                     </div>
@@ -1123,17 +1140,20 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                       <div className="form-grid-3">
                         <div className="form-group">
                           <label>Supplier / Vendor *</label>
-                          <select className="form-select" value={form.contactId} onChange={e => {
-                            const cid = e.target.value;
-                            const cname = vendorContacts.find(c => c.id === cid)?.name || '';
-                            setForm(p => ({ ...p, contactId: cid, vendor: cname }));
-                          }} required>
-                            <option value="">-- Select Vendor --</option>
-                            {vendorContacts.map(c => <option key={c.id} value={c.id}>{c.name} — {c.company || c.role}</option>)}
-                          </select>
+                          {vendorContacts.length > 0 && (
+                            <select className="form-select" style={{ marginBottom: 4 }} value={form.contactId} onChange={e => {
+                              const cid = e.target.value;
+                              const cname = vendorContacts.find(c => c.id === cid)?.name || '';
+                              setForm(p => ({ ...p, contactId: cid, vendor: cname || p.vendor }));
+                            }}>
+                              <option value="">-- Select Contact or enter name below --</option>
+                              {vendorContacts.map(c => <option key={c.id} value={c.id}>{c.name} — {c.company || c.role}</option>)}
+                            </select>
+                          )}
+                          <input className="form-input" value={form.vendor} onChange={e => setForm(p => ({ ...p, vendor: e.target.value }))} placeholder="Enter Supplier / Vendor name..." required />
                         </div>
                         <div className="form-group">
-                          <label>Rate (₹/unit)</label>
+                          <label>Rate (â‚¹/unit)</label>
                           <input className="form-input" type="number" min="0" step="any" value={form.rate} onChange={e => setForm(p => ({ ...p, rate: e.target.value }))} />
                         </div>
                         <div className="form-group">
@@ -1148,7 +1168,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                       
                       {form.paymentResponsibility !== 'None' && (
                         <div style={{ background: 'var(--paper-2)', padding: '10px 12px', borderRadius: '6px', border: '1px dashed var(--gold)', fontSize: '0.72rem', color: 'var(--concrete)', marginBottom: '14px', marginTop: '-4px' }}>
-                          💡 A <strong>{form.paymentResponsibility === 'Omji' ? 'Vendor Disbursement' : 'Client Direct Payment'}</strong> ledger entry will be automatically generated and linked to this bill.
+                          ðŸ’¡ A <strong>{form.paymentResponsibility === 'Omji' ? 'Vendor Disbursement' : 'Client Direct Payment'}</strong> ledger entry will be automatically generated and linked to this bill.
                         </div>
                       )}
                     </>
@@ -1170,7 +1190,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                       return (
                         <div key={idx} style={{ position: 'relative', width: '60px', height: '60px', borderRadius: '4px', overflow: 'hidden', border: '1px solid var(--hairline)', background: 'var(--paper-2)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                           {isPdf ? <span style={{ fontSize: '10px', fontWeight: 'bold', color: 'var(--rust)' }}>PDF</span> : <img src={u} alt="Bill Preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
-                          <button type="button" onClick={() => setForm(p => ({ ...p, billUrls: p.billUrls.filter((_, i) => i !== idx) }))} style={{ position: 'absolute', top: 2, right: 2, background: 'rgba(0,0,0,0.6)', color: '#fff', border: 'none', borderRadius: '50%', width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', fontSize: 10 }}>✕</button>
+                          <button type="button" onClick={() => setForm(p => ({ ...p, billUrls: p.billUrls.filter((_, i) => i !== idx) }))} style={{ position: 'absolute', top: 2, right: 2, background: 'rgba(0,0,0,0.6)', color: '#fff', border: 'none', borderRadius: '50%', width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', fontSize: 10 }}>âœ•</button>
                         </div>
                       );
                     })}
@@ -1179,7 +1199,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
               </div>
 
               <div className="modal-actions">
-                <button type="submit" className="btn btn-primary">{editId ? '✓ Update' : '+ Add Transaction'}</button>
+                <button type="submit" className="btn btn-primary">{editId ? 'âœ“ Update' : '+ Add Transaction'}</button>
                 <button type="button" className="btn btn-outline" onClick={resetForm}>Cancel</button>
               </div>
             </form>
@@ -1189,3 +1209,4 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     </div>
   );
 }
+

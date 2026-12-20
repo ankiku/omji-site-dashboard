@@ -84,6 +84,12 @@ export async function getPublicMaterials(slug) {
   return res.json();
 }
 
+export async function getPublicPaymentSchedule(slug) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/paymentSchedule`);
+  if (!res.ok) return [];
+  return res.json();
+}
+
 export async function getAllProjects() {
   return apiRequest('/projects');
 }
@@ -346,6 +352,13 @@ export const addPayment = paymentModule.add;
 export const updatePayment = paymentModule.update;
 export const deletePayment = paymentModule.remove;
 export const subscribeToPayments = (pid, cb) => paymentModule.subscribe(pid, cb, (a, b) => (a.order || 0) - (b.order || 0));
+
+// Payment Schedule (phase-wise)
+const paymentScheduleModule = createModuleCRUD('paymentSchedule');
+export const addPaymentSchedule = paymentScheduleModule.add;
+export const updatePaymentSchedule = paymentScheduleModule.update;
+export const deletePaymentSchedule = paymentScheduleModule.remove;
+export const subscribeToPaymentSchedule = (pid, cb) => paymentScheduleModule.subscribe(pid, cb, (a, b) => (a.order || 0) - (b.order || 0));
 
 // Drawings
 const drawingModule = createModuleCRUD('drawings');

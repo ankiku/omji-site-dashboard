@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { addPayment, updatePayment, deletePayment, subscribeToPayments, uploadPhoto } from '../services/localStorageService';
 import { exportTableToPDF } from '../utils/pdfExporter';
 import { useToast } from '../contexts/ToastContext';
+import PaymentScheduleEditor from './PaymentScheduleEditor';
 
 const PAY_TYPES = ['Client Payment', 'Contractor Disbursement', 'Vendor Disbursement', 'Client Direct Payment (to Vendor)', 'Advance', 'Retention', 'Final Bill', 'Vendor', 'Omji Cash', 'Omji RTGS', 'Omji Cash/RTGS'];
 const PAY_STATUS = ['Pending', 'Partially Paid', 'Paid', 'Overdue'];
@@ -17,7 +18,7 @@ export default function PaymentTracker({ projectId, canEdit, contacts = [], proj
 
   const [form, setForm] = useState({
     milestone: '',
-    type: mode === 'vendor' ? 'Vendor' : 'Vendor',
+    type: mode === 'vendor' ? 'Vendor' : 'Client Payment',
     amount: '',
     paidAmount: '',
     status: 'Pending',
@@ -135,8 +136,8 @@ export default function PaymentTracker({ projectId, canEdit, contacts = [], proj
       }
       return p;
     }).filter(p => {
-      if (mode === 'vendor') return ['Vendor', 'Omji Cash', 'Omji RTGS', 'Vendor Disbursement', 'Contractor Disbursement', 'Material Bill', 'Asset Purchase', 'Expense'].includes(p.type);
-      if (mode === 'client') return ['Vendor', 'Omji Cash/RTGS', 'Client Payment', 'Advance', 'Retention', 'Final Bill', 'Client Direct Payment (to Vendor)'].includes(p.type);
+      if (mode === 'vendor') return ['Vendor', 'Vendor Disbursement', 'Contractor Disbursement', 'Material Bill', 'Omji Cash', 'Omji RTGS', 'Asset Purchase', 'Expense'].includes(p.type);
+      if (mode === 'client') return ['Client Payment', 'Advance', 'Retention', 'Final Bill', 'Client Direct Payment (to Vendor)', 'Omji Cash/RTGS'].includes(p.type);
       return true;
     });
   }, [payments, mode]);
@@ -265,6 +266,22 @@ export default function PaymentTracker({ projectId, canEdit, contacts = [], proj
     return { id: cid, name: contact?.name || 'Unknown', role: contact?.role || '', ...data };
   }).sort((a, b) => b.billed - a.billed);
 
+  // Derive unique contacts from client-mode payments for the vendor filter dropdown
+  const clientContactEntries = useMemo(() => {
+    if (mode !== 'client') return [];
+    const contactMap = {};
+    modeFilteredPayments.forEach(p => {
+      const isDirect = p.type === 'Client Direct Payment (to Vendor)';
+      const targetId = (isDirect && p.vendorContactId) ? p.vendorContactId : p.contactId;
+      if (!targetId) return;
+      if (!contactMap[targetId]) {
+        const c = contacts.find(ct => ct.id === targetId);
+        contactMap[targetId] = { id: targetId, name: c?.name || 'Unknown' };
+      }
+    });
+    return Object.values(contactMap).sort((a, b) => a.name.localeCompare(b.name));
+  }, [mode, modeFilteredPayments, contacts]);
+
   const isDirectPayment = form.type === 'Client Direct Payment (to Vendor)';
 
   return (
@@ -316,6 +333,15 @@ export default function PaymentTracker({ projectId, canEdit, contacts = [], proj
         .pay-totals-banner { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; background:var(--paper); border:1.5px solid var(--gold); border-radius:var(--radius); padding:14px 18px; margin-bottom:var(--sp-lg); }
         .pay-totals-item { display:flex; flex-direction:column; gap:2px; }
       `}} />
+
+      {/* ── Phase-Wise Client Payment Schedule ── */}
+      {mode === 'client' && (
+        <PaymentScheduleEditor
+          projectId={projectId}
+          project={project}
+          canEdit={canEdit}
+        />
+      )}
 
       {/* ── Header ── */}
       <div className="module-header" style={{ marginBottom: 'var(--sp-md)' }}>
@@ -553,6 +579,18 @@ export default function PaymentTracker({ projectId, canEdit, contacts = [], proj
                 ))}
               </select>
             )}
+            {mode === 'client' && clientContactEntries.length > 0 && (
+              <select 
+                value={filterVendor} 
+                onChange={e => setFilterVendor(e.target.value)}
+                style={{ padding: '3px 8px', borderRadius: 6, fontSize: '.65rem', border: '1px solid var(--hairline)', background: 'var(--paper)', color: 'var(--ink)' }}
+              >
+                <option value="All">All Vendors</option>
+                {clientContactEntries.map(v => (
+                  <option key={v.id} value={v.id}>{v.name}</option>
+                ))}
+              </select>
+            )}
             <button onClick={handleExportPDF} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: 'var(--gold-light)', color: 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>📄 PDF</button>
             {project?.slug && (
               <button onClick={() => { const url = `${window.location.origin}/p/${project.slug}/ledger?view=payments`; navigator.clipboard.writeText(url); toast.success('Shareable link copied!'); }} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: 'var(--gold-light)', color: 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>🔗 Share</button>
@@ -593,13 +631,40 @@ export default function PaymentTracker({ projectId, canEdit, contacts = [], proj
                         {p.dueDate && <span>📅 Due: {p.dueDate}</span>}
                         {p.paidDate && <span>✅ Paid: {p.paidDate}</span>}
                         {p.billUrls && p.billUrls.length > 0 && (
-                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
                             {p.billUrls.map((url, i) => {
                               const isPdf = url.toLowerCase().endsWith('.pdf');
                               return (
-                                <span key={i} style={{ color: 'var(--gold-dark)', cursor: 'pointer', fontSize: '0.65rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 3, background: 'var(--gold-light)', padding: '2px 6px', borderRadius: 4, border: '1px solid var(--gold)' }} onClick={() => window.open(url, '_blank')}>
-                                  {isPdf ? '📄 PDF' : '🖼️ Image'} {p.billUrls.length > 1 ? i + 1 : ''}
-                                </span>
+                                <a
+                                  key={i}
+                                  href={url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                    padding: '3px 8px',
+                                    borderRadius: 5,
+                                    border: '1px solid var(--gold)',
+                                    background: 'var(--gold-light)',
+                                    color: 'var(--gold-dark)',
+                                    fontSize: '0.68rem',
+                                    fontWeight: 700,
+                                    textDecoration: 'none',
+                                    boxShadow: '0 1px 2px rgba(0,0,0,0.05)'
+                                  }}
+                                  title="Click to view attached bill / receipt"
+                                >
+                                  {isPdf ? (
+                                    <span>📄 PDF {p.billUrls.length > 1 ? `#${i + 1}` : 'Bill'}</span>
+                                  ) : (
+                                    <>
+                                      <img src={url} alt="Bill" style={{ width: 16, height: 16, objectFit: 'cover', borderRadius: 2 }} />
+                                      <span>🖼️ Bill {p.billUrls.length > 1 ? `#${i + 1}` : ''}</span>
+                                    </>
+                                  )}
+                                </a>
                               );
                             })}
                           </div>

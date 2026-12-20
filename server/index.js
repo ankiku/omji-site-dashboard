@@ -385,6 +385,19 @@ app.get('/api/public/projects/slug/:slug/materials', async (req, res) => {
   }
 });
 
+app.get('/api/public/projects/slug/:slug/paymentSchedule', async (req, res) => {
+  const { slug } = req.params;
+  try {
+    const projects = await getProjects();
+    const project = projects.find(p => p.slug === slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    const data = await getModuleData('paymentSchedule', project.id);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 app.put('/api/projects/:projectId', authenticateToken, requireAdmin, async (req, res) => {
   const { projectId } = req.params;
   const data = req.body;
@@ -669,7 +682,7 @@ app.post('/api/backup/import', authenticateToken, requireAdmin, async (req, res)
     }
 
     const allModules = [
-      'expenses', 'sitelog', 'materials', 'labour', 'payments', 
+      'expenses', 'sitelog', 'materials', 'labour', 'payments', 'paymentSchedule',
       'drawings', 'checklists', 'issues', 'contacts', 'meetings', 'curing'
     ];
 
@@ -696,7 +709,7 @@ app.get('/api/backup/export', authenticateToken, requireAdmin, async (req, res) 
     const photos = {};
     
     const modulesList = [
-      'expenses', 'sitelog', 'materials', 'labour', 'payments', 
+      'expenses', 'sitelog', 'materials', 'labour', 'payments', 'paymentSchedule',
       'drawings', 'checklists', 'issues', 'contacts', 'meetings', 'curing'
     ];
 

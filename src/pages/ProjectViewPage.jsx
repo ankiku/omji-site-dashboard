@@ -172,6 +172,11 @@ export default function ProjectViewPage({ projectId: propProjectId, activeTab = 
             {project.scopeOfWork}
           </p>
         )}
+        {project.excelFilename && (
+          <p style={{ marginTop: 'var(--sp-sm)', fontSize: '0.78rem', color: 'var(--gold)' }}>
+            📊 Excel schedule: {project.excelFilename}
+          </p>
+        )}
       </div>
 
       {/* Tab content */}
@@ -514,16 +519,33 @@ function ProjectEditModal({ project, projectId, onClose }) {
         ? [...project.cameraUrls, '', '', '', ''].slice(0, 4)
         : ['', '', '', '']
     ),
+    // Excel schedule filename reference (stored in project data)
+    excelFilename: project.excelFilename || '',
   });
   const [saving, setSaving] = useState(false);
 
   const handleChange = (e) => setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
 
+  // Handle Excel file selection
+  const handleExcelChange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (!file.name.match(/\.(xlsx|xlsm|xls)$/)) {
+      toast.error('Please upload an .xlsx or .xls file');
+      e.target.value = '';
+      return;
+    }
+    // Store just the filename - the actual file is handled separately
+    setForm(prev => ({ ...prev, excelFilename: file.name }));
+    toast.success('Excel file selected: ' + file.name);
+    e.target.value = ''; // Reset to allow same file selection
+  };
+
   const handleSave = async (e) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await updateProject(projectId, {
+      const updateData = {
         ...form,
         budget: form.budget ? parseFloat(form.budget) : null,
         startDate: form.startDate ? new Date(form.startDate) : null,
@@ -531,7 +553,12 @@ function ProjectEditModal({ project, projectId, onClose }) {
         floorsCount: parseInt(form.floorsCount || 1, 10),
         hasBasement: !!form.hasBasement,
         cameraUrls: (form.cameraUrls || []).filter(u => u.trim() !== ''),
-      });
+      };
+      // Only add excelFilename if it changed (not empty string if user removed it)
+      if (form.excelFilename || project.excelFilename) {
+        updateData.excelFilename = form.excelFilename || project.excelFilename;
+      }
+      await updateProject(projectId, updateData);
       toast.success('Project updated');
       onClose();
     } catch (err) {
@@ -586,6 +613,34 @@ function ProjectEditModal({ project, projectId, onClose }) {
               />
               Include Basement Level
             </label>
+          </div>
+
+          {/* Excel Schedule File */}
+          <div style={{ marginTop: 'var(--sp-md)', paddingTop: 'var(--sp-md)', borderTop: '1px solid var(--hairline)' }}>
+            <label style={{ fontWeight: 700, fontSize: '0.82rem', display: 'block', marginBottom: '4px' }}>
+              📊 Excel Schedule File <span style={{ fontWeight: 400, color: 'var(--concrete)', fontSize: '0.72rem' }}>(Optional — .xlsx or .xls)</span>
+            </label>
+            {form.excelFilename ? (
+              <div style={{ background: 'rgba(197,168,128,0.07)', border: '1px solid var(--gold-light)', borderRadius: 'var(--radius-sm)', padding: '8px 12px', marginBottom: '8px', fontSize: '0.72rem', lineHeight: 1.6, color: 'var(--concrete)' }}>
+                <span style={{ color: 'var(--ink)', fontWeight: 600 }}>{form.excelFilename}</span>
+                <button className="btn btn-outline btn-sm" style={{ marginLeft: '8px', fontSize: '0.65rem' }} onClick={() => setForm(prev => ({ ...prev, excelFilename: '' }))}>Remove</button>
+              </div>
+            ) : null}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
+              <input
+                type="file"
+                className="form-input"
+                style={{ flex: 1, margin: 0 }}
+                accept=".xlsx,.xls"
+                onChange={handleExcelChange}
+                style={{ display: 'none' }}
+                ref={input => { if (input) input.click(); }}
+              />
+              <button className="btn btn-outline btn-sm" style={{ padding: '4px 12px', fontSize: '0.72rem' }}>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                Choose File
+              </button>
+            </div>
           </div>
 
           {/* CCTV Camera URLs */}
