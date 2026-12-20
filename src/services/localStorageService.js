@@ -146,6 +146,13 @@ export async function addTasksBatch(projectId, tasksList) {
   });
 }
 
+export async function replaceTasksFromSchedule(projectId, tasksList, mode = 'merge') {
+  return apiRequest(`/projects/${projectId}/tasks/replace`, {
+    method: 'PUT',
+    body: JSON.stringify({ tasks: tasksList, mode })
+  });
+}
+
 export async function updateTask(projectId, taskId, data) {
   return apiRequest(`/projects/${projectId}/tasks/${taskId}`, {
     method: 'PUT',

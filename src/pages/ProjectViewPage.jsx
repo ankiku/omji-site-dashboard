@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import Topbar from '../components/Topbar';
 import StatusBadge from '../components/StatusBadge';
@@ -31,12 +31,13 @@ import {
   subscribeToProject, subscribeToTasks, subscribeToPhotos, subscribeToExpenses,
   updateProject, deleteProject, subscribeToContacts, addContact, updateContact, deleteContact,
   subscribeToMeetings, addMeeting, updateMeeting, deleteMeeting, addPhotoRecord, subscribeToDrawings,
-  subscribeToIssues, subscribeToMaterials, subscribeToSiteLogs
+  subscribeToIssues, subscribeToMaterials, subscribeToSiteLogs, replaceTasksFromSchedule
 } from '../services/localStorageService';
 import {
   formatDate, computeProjectStats, getPhases,
   getActivePhase, getFocusTask, toInputDate
 } from '../utils/helpers';
+import { parseTasksFromXLSX, exportTasksToXLSX } from '../utils/xlsxParser';
 
 export default function ProjectViewPage({ projectId: propProjectId, activeTab = 'dashboard', setActiveTab, setProjectName }) {
   const { projectId: paramProjectId } = useParams();
@@ -232,7 +233,7 @@ export default function ProjectViewPage({ projectId: propProjectId, activeTab = 
       </div>
 
       {lightbox && <Lightbox photos={lightbox.photos} initialIndex={lightbox.index} onClose={() => setLightbox(null)} />}
-      {showProjectEdit && <ProjectEditModal project={project} projectId={projectId} onClose={() => setShowProjectEdit(false)} />}
+      {showProjectEdit && <ProjectEditModal project={project} tasks={tasks} projectId={projectId} onClose={() => setShowProjectEdit(false)} />}
     </>
   );
 }
@@ -504,8 +505,36 @@ function DashboardTab({ stats, phases, tasks, activePhase, focusTask, photos, ex
 
 
 /* ─── Project Edit Modal ─── */
-function ProjectEditModal({ project, projectId, onClose }) {
+function computeScheduleDiff(existingTasks, incomingTasks) {
+  const normalizeNo = (val) => String(val ?? '').trim().toLowerCase();
+  const buckets = new Map();
+  for (const task of existingTasks || []) {
+    const key = normalizeNo(task.taskNo);
+    if (!key) continue;
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(task);
+  }
+  const matchedIds = new Set();
+  let updated = 0;
+  let added = 0;
+  for (const task of incomingTasks || []) {
+    const key = normalizeNo(task.taskNo);
+    const bucket = key ? buckets.get(key) : null;
+    const match = bucket && bucket.length > 0 ? bucket.shift() : null;
+    if (match) {
+      matchedIds.add(match.id);
+      updated++;
+    } else {
+      added++;
+    }
+  }
+  const removed = (existingTasks || []).filter(t => !matchedIds.has(t.id)).length;
+  return { updated, added, removed };
+}
+
+function ProjectEditModal({ project, tasks = [], projectId, onClose }) {
   const toast = useToast();
+  const excelInputRef = useRef(null);
   const [form, setForm] = useState({
     name: project.name || '', clientName: project.clientName || '',
     architectName: project.architectName || '', location: project.location || '',
@@ -519,26 +548,60 @@ function ProjectEditModal({ project, projectId, onClose }) {
         ? [...project.cameraUrls, '', '', '', ''].slice(0, 4)
         : ['', '', '', '']
     ),
-    // Excel schedule filename reference (stored in project data)
     excelFilename: project.excelFilename || '',
   });
+  const [parsedExcel, setParsedExcel] = useState(null); // { fileName, tasks, metadata, diff }
+  const [excelParseError, setExcelParseError] = useState('');
+  const [parsingExcel, setParsingExcel] = useState(false);
+  const [excelSyncMode, setExcelSyncMode] = useState('merge'); // 'merge' | 'replace'
   const [saving, setSaving] = useState(false);
 
   const handleChange = (e) => setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
 
-  // Handle Excel file selection
-  const handleExcelChange = (e) => {
-    const file = e.target.files[0];
+  // Handle Excel file selection and parsing
+  const handleExcelChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // Reset to allow re-selecting the same file after editing
     if (!file) return;
-    if (!file.name.match(/\.(xlsx|xlsm|xls)$/)) {
-      toast.error('Please upload an .xlsx or .xls file');
-      e.target.value = '';
+    if (!file.name.match(/\.(xlsx|xlsm|xls)$/i)) {
+      setExcelParseError('Please upload an .xlsx, .xlsm, or .xls file.');
       return;
     }
-    // Store just the filename - the actual file is handled separately
-    setForm(prev => ({ ...prev, excelFilename: file.name }));
-    toast.success('Excel file selected: ' + file.name);
-    e.target.value = ''; // Reset to allow same file selection
+
+    setParsingExcel(true);
+    setExcelParseError('');
+    try {
+      const { tasks: parsedTasks, metadata } = await parseTasksFromXLSX(file);
+      if (!parsedTasks || parsedTasks.length === 0) {
+        setParsedExcel(null);
+        setExcelParseError('No tasks found in this Excel file. Please check the sheet format.');
+        setParsingExcel(false);
+        return;
+      }
+      const diff = computeScheduleDiff(tasks, parsedTasks);
+      setParsedExcel({ fileName: file.name, tasks: parsedTasks, metadata: metadata || {}, diff });
+      setForm(prev => ({ ...prev, excelFilename: file.name }));
+    } catch (err) {
+      setParsedExcel(null);
+      setExcelParseError('Could not read Excel file: ' + (err.message || 'Unknown error'));
+    }
+    setParsingExcel(false);
+  };
+
+  const handleClearPendingExcel = () => {
+    setParsedExcel(null);
+    setExcelParseError('');
+    setForm(prev => ({ ...prev, excelFilename: project.excelFilename || '' }));
+  };
+
+  const handleApplyExcelDates = () => {
+    if (!parsedExcel?.metadata) return;
+    setForm(prev => ({
+      ...prev,
+      ...(parsedExcel.metadata.startDate ? { startDate: toInputDate(parsedExcel.metadata.startDate) } : {}),
+      ...(parsedExcel.metadata.targetHandover ? { targetHandover: toInputDate(parsedExcel.metadata.targetHandover) } : {}),
+    }));
+    toast.success('Project dates updated from Excel');
   };
 
   const handleSave = async (e) => {
@@ -553,13 +616,27 @@ function ProjectEditModal({ project, projectId, onClose }) {
         floorsCount: parseInt(form.floorsCount || 1, 10),
         hasBasement: !!form.hasBasement,
         cameraUrls: (form.cameraUrls || []).filter(u => u.trim() !== ''),
+        excelFilename: form.excelFilename || '',
       };
-      // Only add excelFilename if it changed (not empty string if user removed it)
-      if (form.excelFilename || project.excelFilename) {
-        updateData.excelFilename = form.excelFilename || project.excelFilename;
-      }
+
       await updateProject(projectId, updateData);
-      toast.success('Project updated');
+
+      if (parsedExcel && parsedExcel.tasks.length > 0) {
+        try {
+          const result = await replaceTasksFromSchedule(projectId, parsedExcel.tasks, excelSyncMode);
+          if (excelSyncMode === 'replace') {
+            toast.success(`Project updated — Schedule replaced with ${result.count} tasks`);
+          } else {
+            toast.success(`Project updated — Schedule synced (${result.updated} updated, ${result.added} added, ${result.removed} removed)`);
+          }
+        } catch (syncErr) {
+          toast.error('Project details saved, but schedule update failed: ' + syncErr.message);
+          setSaving(false);
+          return;
+        }
+      } else {
+        toast.success('Project updated');
+      }
       onClose();
     } catch (err) {
       toast.error('Failed to save: ' + err.message);
@@ -615,32 +692,143 @@ function ProjectEditModal({ project, projectId, onClose }) {
             </label>
           </div>
 
-          {/* Excel Schedule File */}
+          {/* Excel Schedule Re-upload */}
           <div style={{ marginTop: 'var(--sp-md)', paddingTop: 'var(--sp-md)', borderTop: '1px solid var(--hairline)' }}>
             <label style={{ fontWeight: 700, fontSize: '0.82rem', display: 'block', marginBottom: '4px' }}>
-              📊 Excel Schedule File <span style={{ fontWeight: 400, color: 'var(--concrete)', fontSize: '0.72rem' }}>(Optional — .xlsx or .xls)</span>
+              📊 Update Schedule from Excel <span style={{ fontWeight: 400, color: 'var(--concrete)', fontSize: '0.72rem' }}>(Optional — .xlsx or .xls)</span>
             </label>
-            {form.excelFilename ? (
-              <div style={{ background: 'rgba(197,168,128,0.07)', border: '1px solid var(--gold-light)', borderRadius: 'var(--radius-sm)', padding: '8px 12px', marginBottom: '8px', fontSize: '0.72rem', lineHeight: 1.6, color: 'var(--concrete)' }}>
-                <span style={{ color: 'var(--ink)', fontWeight: 600 }}>{form.excelFilename}</span>
-                <button className="btn btn-outline btn-sm" style={{ marginLeft: '8px', fontSize: '0.65rem' }} onClick={() => setForm(prev => ({ ...prev, excelFilename: '' }))}>Remove</button>
+            <p style={{ fontSize: '0.72rem', color: 'var(--concrete)', margin: '0 0 8px 0' }}>
+              Re-upload an updated Excel schedule to sync task changes for this project ({tasks.length} current tasks).
+            </p>
+
+            {form.excelFilename && !parsedExcel && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', background: 'rgba(197,168,128,0.07)', border: '1px solid var(--gold-light)', borderRadius: 'var(--radius-sm)', padding: '8px 12px', marginBottom: '8px', fontSize: '0.72rem', color: 'var(--concrete)' }}>
+                <span>Current file: <strong style={{ color: 'var(--ink)' }}>{form.excelFilename}</strong></span>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  style={{ fontSize: '0.68rem', padding: '2px 8px' }}
+                  onClick={() => setForm(prev => ({ ...prev, excelFilename: '' }))}
+                >
+                  Remove
+                </button>
               </div>
-            ) : null}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
               <input
+                ref={excelInputRef}
                 type="file"
-                className="form-input"
-                style={{ flex: 1, margin: 0 }}
-                accept=".xlsx,.xls"
+                accept=".xlsx,.xlsm,.xls"
                 onChange={handleExcelChange}
                 style={{ display: 'none' }}
-                ref={input => { if (input) input.click(); }}
               />
-              <button className="btn btn-outline btn-sm" style={{ padding: '4px 12px', fontSize: '0.72rem' }}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                Choose File
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                style={{ padding: '6px 12px', fontSize: '0.75rem', gap: 6 }}
+                disabled={parsingExcel}
+                onClick={() => excelInputRef.current?.click()}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                {parsingExcel ? 'Reading Excel...' : (form.excelFilename || tasks.length > 0 ? 'Re-upload Excel Schedule' : 'Upload Excel Schedule')}
               </button>
+
+              {tasks.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  style={{ padding: '6px 12px', fontSize: '0.75rem', gap: 6 }}
+                  onClick={() => exportTasksToXLSX(project, tasks)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  Download Current (.xlsx)
+                </button>
+              )}
             </div>
+
+            {excelParseError && (
+              <div className="login-error" style={{ marginTop: '8px', marginBottom: 0, fontSize: '0.75rem' }}>
+                {excelParseError}
+              </div>
+            )}
+
+            {parsedExcel && (
+              <div style={{ marginTop: '10px', padding: '12px', background: 'var(--green-light)', border: '1px solid var(--green)', borderRadius: 'var(--radius-sm)', fontSize: '0.75rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+                  <div>
+                    <div style={{ fontWeight: 700, color: 'var(--green)' }}>
+                      ✓ Ready to apply on Save: {parsedExcel.fileName}
+                    </div>
+                    <div className="mono" style={{ fontSize: '0.7rem', color: 'var(--ink)', marginTop: '3px' }}>
+                      {parsedExcel.tasks.length} tasks · {[...new Set(parsedExcel.tasks.map(t => t.phase))].length} phases
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    style={{ fontSize: '0.68rem', padding: '2px 8px' }}
+                    onClick={handleClearPendingExcel}
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                {/* Sync mode selector */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '10px', paddingTop: '8px', borderTop: '1px solid rgba(0,0,0,0.08)' }}>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', cursor: 'pointer', fontWeight: excelSyncMode === 'merge' ? 600 : 400, margin: 0 }}>
+                    <input
+                      type="radio"
+                      name="excelSyncMode"
+                      value="merge"
+                      checked={excelSyncMode === 'merge'}
+                      onChange={() => setExcelSyncMode('merge')}
+                      style={{ marginTop: '2px' }}
+                    />
+                    <span>
+                      Update schedule &amp; keep site progress <span style={{ color: 'var(--green)', fontWeight: 600 }}>(Recommended)</span>
+                      <span style={{ display: 'block', fontSize: '0.69rem', color: 'var(--concrete)', fontWeight: 400 }}>
+                        Matches by Task No. ({parsedExcel.diff.updated} updated · {parsedExcel.diff.added} new · {parsedExcel.diff.removed} removed). Preserves statuses, actual dates, remarks, and task photos.
+                      </span>
+                    </span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', cursor: 'pointer', fontWeight: excelSyncMode === 'replace' ? 600 : 400, margin: 0 }}>
+                    <input
+                      type="radio"
+                      name="excelSyncMode"
+                      value="replace"
+                      checked={excelSyncMode === 'replace'}
+                      onChange={() => setExcelSyncMode('replace')}
+                      style={{ marginTop: '2px' }}
+                    />
+                    <span>
+                      Replace entire schedule from Excel
+                      <span style={{ display: 'block', fontSize: '0.69rem', color: 'var(--rust)', fontWeight: 400 }}>
+                        Overwrites all {tasks.length} existing tasks with the {parsedExcel.tasks.length} tasks (and statuses/dates) from this file.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                {(parsedExcel.metadata?.startDate || parsedExcel.metadata?.targetHandover) && (
+                  <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px solid rgba(0,0,0,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--ink)' }}>
+                      Dates found in sheet:
+                      {parsedExcel.metadata.startDate ? ` Start ${formatDate(parsedExcel.metadata.startDate)}` : ''}
+                      {parsedExcel.metadata.targetHandover ? ` · Handover ${formatDate(parsedExcel.metadata.targetHandover)}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      style={{ fontSize: '0.68rem', padding: '2px 8px' }}
+                      onClick={handleApplyExcelDates}
+                    >
+                      Apply Dates
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* CCTV Camera URLs */}

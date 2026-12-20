@@ -476,6 +476,110 @@ app.post('/api/projects/:projectId/tasks/batch', authenticateToken, async (req, 
   }
 });
 
+app.put('/api/projects/:projectId/tasks/replace', authenticateToken, async (req, res) => {
+  const { projectId } = req.params;
+  const { tasks: tasksList, mode = 'merge' } = req.body || {};
+
+  if (!Array.isArray(tasksList)) {
+    return res.status(400).json({ message: 'tasks array is required' });
+  }
+
+  try {
+    const existingTasks = await getTasks(projectId);
+    const now = new Date().toISOString();
+
+    if (mode === 'replace') {
+      const nextTasks = tasksList.map((t, idx) => {
+        const { id: _id, createdAt: _c, updatedAt: _u, ...rest } = t || {};
+        return {
+          ...rest,
+          id: generateId(),
+          order: rest.order ?? idx + 1,
+          createdAt: now,
+          updatedAt: now
+        };
+      });
+      await saveTasks(projectId, nextTasks);
+      return res.json({
+        mode: 'replace',
+        count: nextTasks.length,
+        added: nextTasks.length,
+        updated: 0,
+        removed: existingTasks.length
+      });
+    }
+
+    // Default 'merge' mode: match by normalized taskNo to preserve IDs, photos, and site progress
+    const existingByNo = new Map();
+    const normalizeNo = (val) => String(val ?? '').trim().toLowerCase();
+
+    for (const existing of existingTasks) {
+      const key = normalizeNo(existing.taskNo);
+      if (!key) continue;
+      if (!existingByNo.has(key)) existingByNo.set(key, []);
+      existingByNo.get(key).push(existing);
+    }
+
+    const matchedIds = new Set();
+    let added = 0;
+    let updated = 0;
+
+    const nextTasks = tasksList.map((t, idx) => {
+      const { id: _id, createdAt: _c, updatedAt: _u, ...incoming } = t || {};
+      const key = normalizeNo(incoming.taskNo);
+      const bucket = key ? existingByNo.get(key) : null;
+      const existing = bucket && bucket.length > 0 ? bucket.shift() : null;
+
+      if (existing) {
+        matchedIds.add(existing.id);
+        updated++;
+        return {
+          ...existing,
+          taskNo: incoming.taskNo ?? existing.taskNo,
+          activity: incoming.activity ?? existing.activity,
+          structuralZone: incoming.structuralZone ?? existing.structuralZone ?? '',
+          plannedStart: incoming.plannedStart ?? null,
+          plannedFinish: incoming.plannedFinish ?? null,
+          duration: incoming.duration ?? null,
+          trade: incoming.trade ?? '',
+          phase: incoming.phase ?? existing.phase ?? 'General',
+          order: incoming.order ?? idx + 1,
+          status: existing.status || incoming.status || 'Not Started',
+          actualStart: existing.actualStart ?? incoming.actualStart ?? null,
+          actualFinish: existing.actualFinish ?? incoming.actualFinish ?? null,
+          delay: existing.delay !== undefined && existing.delay !== null ? existing.delay : (incoming.delay ?? 0),
+          remarks: existing.remarks || incoming.remarks || '',
+          id: existing.id,
+          createdAt: existing.createdAt || now,
+          updatedAt: now
+        };
+      }
+
+      added++;
+      return {
+        ...incoming,
+        id: generateId(),
+        order: incoming.order ?? idx + 1,
+        createdAt: now,
+        updatedAt: now
+      };
+    });
+
+    const removed = existingTasks.filter(t => !matchedIds.has(t.id)).length;
+    await saveTasks(projectId, nextTasks);
+
+    res.json({
+      mode: 'merge',
+      count: nextTasks.length,
+      added,
+      updated,
+      removed
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 app.put('/api/projects/:projectId/tasks/:taskId', authenticateToken, async (req, res) => {
   const { projectId, taskId } = req.params;
   const data = req.body;

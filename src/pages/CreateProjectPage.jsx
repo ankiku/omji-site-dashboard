@@ -205,6 +205,7 @@ export default function CreateProjectPage() {
         hasBasement: !!form.hasBasement,
         buildingType: form.buildingType,
         cameraUrls: (form.cameraUrls || []).filter(u => u.trim() !== ''),
+        excelFilename: scheduleSource === 'excel' && xlsxFile ? xlsxFile.name : '',
         slug,
       });
 
