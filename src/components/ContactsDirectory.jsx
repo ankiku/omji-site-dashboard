@@ -105,8 +105,9 @@ export default function ContactsDirectory({ projectId, project, canEdit, contact
               {c.phone && (() => {
                 const digits = c.phone.replace(/\D/g, '');
                 const waPhone = digits.length === 10 ? `91${digits}` : digits;
+                const ledgerView = ['Vendor', 'Contractor'].includes(c.role) ? 'vendor-payments' : 'payments';
                 const ledgerUrl = project?.slug
-                  ? `${window.location.origin}/p/${project.slug}/ledger?view=payments&contactId=${encodeURIComponent(c.id)}`
+                  ? `${window.location.origin}/p/${project.slug}/ledger?view=${ledgerView}&contactId=${encodeURIComponent(c.id)}`
                   : '';
                 const waText = ledgerUrl
                   ? `Hi ${c.name},\n\nHere is your live ledger for *${project?.name || 'the project'}* (Omji Construction):\n${ledgerUrl}`

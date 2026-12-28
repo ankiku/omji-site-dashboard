@@ -16,6 +16,15 @@ const fmtDate = (d) => {
   catch { return d; }
 };
 
+const CLIENT_PAYMENT_TYPES = [
+  'Client Payment', 'Advance', 'Retention', 'Final Bill',
+  'Client Direct Payment (to Vendor)', 'Omji Cash/RTGS'
+];
+const OMJI_PAYMENT_TYPES = [
+  'Vendor', 'Vendor Disbursement', 'Contractor Disbursement',
+  'Material Bill', 'Omji Cash', 'Omji RTGS', 'Asset Purchase', 'Expense'
+];
+
 const CAT_COLORS = {
   Cement: '#7C7468', 'Steel/TMT': '#C4441E', Sand: '#C5A880', Aggregate: '#9F835C',
   Bricks: '#D65A31', Blocks: '#B8862E', RMC: '#3D7CB8', Wood: '#8F7D6B',
@@ -55,7 +64,7 @@ export default function PublicLedgerPage() {
       const p = await getProjectBySlug(slug);
       if (!p) { setNotFound(true); setLoading(false); return; }
       setProject(p);
-      document.title = `${viewType === 'payments' ? 'Payment' : viewType === 'materials' ? 'Material' : 'Expense'} Ledger — ${p.name}`;
+      document.title = `${viewType === 'payments' ? 'Client Payment' : viewType === 'vendor-payments' ? 'Omji Construction Payment' : viewType === 'materials' ? 'Material' : 'Expense'} Ledger — ${p.name}`;
 
       const [exp, pay, con, mat] = await Promise.all([
         getPublicExpenses(slug),
@@ -95,21 +104,25 @@ export default function PublicLedgerPage() {
     return list;
   }, [expenses, localCategory, localContactId, filterContact, contactMap]);
 
-  // Filtered payments
+  // Filtered payments (strictly separated: Client Payment vs Omji Construction Payment)
   const filteredPayments = useMemo(() => {
-    let list = [...payments].sort((a, b) => (a.order || 0) - (b.order || 0));
+    const allowedTypes = viewType === 'vendor-payments' ? OMJI_PAYMENT_TYPES : CLIENT_PAYMENT_TYPES;
+    let list = [...payments]
+      .filter(p => allowedTypes.includes(p.type))
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
     if (localContactId) list = list.filter(p => p.contactId === localContactId || p.vendorContactId === localContactId);
     if (filterContact && !localContactId) {
       list = list.filter(p => {
-        if (p.contactId) {
-          const c = contactMap[p.contactId];
+        const cid = p.contactId || p.vendorContactId;
+        if (cid) {
+          const c = contactMap[cid];
           return c && c.name.toLowerCase().includes(filterContact.toLowerCase());
         }
         return false;
       });
     }
     return list;
-  }, [payments, localContactId, filterContact, contactMap]);
+  }, [payments, viewType, localContactId, filterContact, contactMap]);
 
   // Vendor-wise payment summary
   const vendorPaySummary = useMemo(() => {
@@ -191,10 +204,13 @@ export default function PublicLedgerPage() {
 
   // Contact options
   const contactOptions = useMemo(() => {
-    const relevant = viewType === 'payments'
-      ? contacts.filter(c => payments.some(p => p.contactId === c.id))
-      : contacts.filter(c => expenses.some(e => e.contactId === c.id));
-    return relevant;
+    if (viewType === 'payments' || viewType === 'vendor-payments') {
+      const allowedTypes = viewType === 'vendor-payments' ? OMJI_PAYMENT_TYPES : CLIENT_PAYMENT_TYPES;
+      return contacts.filter(c =>
+        payments.some(p => allowedTypes.includes(p.type) && (p.contactId === c.id || p.vendorContactId === c.id))
+      );
+    }
+    return contacts.filter(c => expenses.some(e => e.contactId === c.id));
   }, [contacts, expenses, payments, viewType]);
 
   // Stats
@@ -273,7 +289,13 @@ export default function PublicLedgerPage() {
         <div className="ledger-header">
           <div>
             <h1 style={{ fontSize: '1.3rem', fontWeight: 800, marginBottom: 4 }}>
-              {viewType === 'payments' ? '💰 Payment Ledger' : viewType === 'materials' ? '📦 Material Ledger' : '📊 Expense Ledger'}
+              {viewType === 'payments'
+                ? '💳 Client Payment Ledger'
+                : viewType === 'vendor-payments'
+                  ? '🧾 Omji Construction Payment Ledger'
+                  : viewType === 'materials'
+                    ? '📦 Material Ledger'
+                    : '📊 Expense Ledger'}
             </h1>
             <p className="mono" style={{ fontSize: '.75rem', color: 'var(--concrete)' }}>
               {project.name} — {filterContact || (localContactId && contactMap[localContactId]?.name) || 'All Entries'}
@@ -340,7 +362,8 @@ export default function PublicLedgerPage() {
             style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid var(--hairline)', fontSize: '.75rem', background: 'var(--paper-2)' }}
           >
             <option value="expenses">Expense Ledger</option>
-            <option value="payments">Payment Ledger</option>
+            <option value="payments">Client Payment Ledger</option>
+            <option value="vendor-payments">Omji Construction Payment</option>
             <option value="materials">Material Ledger</option>
           </select>
 
@@ -442,8 +465,8 @@ export default function PublicLedgerPage() {
           </>
         )}
 
-        {/* ─── PAYMENTS VIEW ─── */}
-        {viewType === 'payments' && (
+        {/* ─── PAYMENTS VIEW (CLIENT OR OMJI CONSTRUCTION — NEVER MERGED) ─── */}
+        {(viewType === 'payments' || viewType === 'vendor-payments') && (
           <>
             <div className="ledger-kpi-row">
               <div className="ledger-kpi">

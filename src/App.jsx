@@ -13,6 +13,7 @@ import CreateProjectPage from './pages/CreateProjectPage';
 import ProjectViewPage from './pages/ProjectViewPage';
 import PublicViewPage from './pages/PublicViewPage';
 import PublicLedgerPage from './pages/PublicLedgerPage';
+import SupervisorUploadPage from './pages/SupervisorUploadPage';
 import UsersPage from './pages/UsersPage';
 import ChangePasswordPage from './pages/ChangePasswordPage';
 
@@ -46,7 +47,7 @@ function AppLayout({ children }) {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [projectName, setProjectName] = useState('');
 
-  const isPublic = location.pathname.startsWith('/p/');
+  const isPublic = location.pathname.startsWith('/p/') || location.pathname.startsWith('/s/');
   const isLogin = location.pathname === '/login';
   const projectMatch = location.pathname.match(/^\/projects\/(?!new$)([^/]+)$/);
   const isProjectView = !!projectMatch;
@@ -139,6 +140,7 @@ function AppRoutes() {
         {/* Public share link */}
         <Route path="/p/:slug" element={<PublicViewPage />} />
         <Route path="/p/:slug/ledger" element={<PublicLedgerPage />} />
+        <Route path="/s/:slug" element={<SupervisorUploadPage />} />
 
         {/* Auth */}
         <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />

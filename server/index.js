@@ -722,6 +722,187 @@ app.post('/api/public/projects/slug/:slug/requests', publicWriteLimiter, async (
   }
 });
 
+// ─── SUPERVISOR TODAY-ONLY PHOTO & CURING UPLOAD ROUTES (/s/:slug) ───
+
+function getTodayISTDate() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function getRecordISTDate(record) {
+  if (!record) return '';
+  if (typeof record.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(record.date.trim())) {
+    return record.date.trim();
+  }
+  const ts = record.createdAt || record.timestamp || record.date;
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+app.get('/api/public/projects/slug/:slug/supervisor', async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const today = getTodayISTDate();
+    const [allPhotos, allCuring] = await Promise.all([
+      getPhotos(project.id),
+      getModuleData('curing', project.id),
+    ]);
+
+    const todayPhotos = (allPhotos || [])
+      .filter(p => getRecordISTDate(p) === today)
+      .sort((a, b) => new Date(b.createdAt || b.timestamp || 0) - new Date(a.createdAt || a.timestamp || 0));
+
+    const todayCuring = (allCuring || [])
+      .filter(c => getRecordISTDate(c) === today)
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+    res.json({
+      project: sanitizePublicProject(project),
+      today,
+      photos: todayPhotos,
+      curing: todayCuring,
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.post('/api/public/projects/slug/:slug/supervisor/upload', publicWriteLimiter, upload.single('file'), async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    if (!req.file) return res.status(400).json({ message: 'No image uploaded.' });
+
+    const mimeType = req.file.mimetype || '';
+    if (!mimeType.startsWith('image/') || mimeType.includes('svg')) {
+      return res.status(400).json({ message: 'Only image files are allowed.' });
+    }
+
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+    const outputFilename = await processAndSaveImage(req.file.buffer, UPLOADS_DIR, `sup-${uniqueSuffix}`);
+    res.json({ url: `/uploads/${outputFilename}`, filename: outputFilename });
+  } catch (err) {
+    res.status(500).json({ message: 'Image processing failed: ' + err.message });
+  }
+});
+
+app.post('/api/public/projects/slug/:slug/supervisor/photos', publicWriteLimiter, async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const url = sanitizeText(req.body?.url, 500);
+    if (!url) return res.status(400).json({ message: 'Image URL is required.' });
+
+    const today = getTodayISTDate();
+    const caption = sanitizeText(req.body?.caption || '', 300);
+    const photos = await getPhotos(project.id);
+    const photo = {
+      id: generateId(),
+      taskId: 'general',
+      url,
+      caption,
+      date: today,
+      uploaderName: 'Supervisor',
+      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
+    };
+    photos.unshift(photo);
+    await savePhotos(project.id, photos);
+    broadcastProjectUpdate(project.id, 'photos');
+    res.status(201).json(photo);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.delete('/api/public/projects/slug/:slug/supervisor/photos/:photoId', publicWriteLimiter, async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const today = getTodayISTDate();
+    const photos = await getPhotos(project.id);
+    const target = photos.find(p => p.id === req.params.photoId);
+    if (!target) return res.status(404).json({ message: 'Photo not found.' });
+
+    if (getRecordISTDate(target) !== today) {
+      return res.status(403).json({ message: 'Older photos cannot be deleted by supervisor.' });
+    }
+
+    await savePhotos(project.id, photos.filter(p => p.id !== req.params.photoId));
+    broadcastProjectUpdate(project.id, 'photos');
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.post('/api/public/projects/slug/:slug/supervisor/curing', publicWriteLimiter, async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const photoUrl = sanitizeText(req.body?.photoUrl, 500);
+    if (!photoUrl) return res.status(400).json({ message: 'Image URL is required.' });
+
+    const today = getTodayISTDate();
+    const remarks = sanitizeText(req.body?.remarks || 'Daily water curing completed', 300);
+    const records = await getModuleData('curing', project.id);
+    const nowIso = new Date().toISOString();
+    const record = {
+      id: generateId(),
+      date: today,
+      photoUrl,
+      remarks,
+      uploaderName: 'Supervisor',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    records.push(record);
+    await saveModuleData('curing', project.id, records);
+    broadcastProjectUpdate(project.id, 'curing');
+    res.status(201).json(record);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.delete('/api/public/projects/slug/:slug/supervisor/curing/:recordId', publicWriteLimiter, async (req, res) => {
+  try {
+    const project = await findProjectBySlug(req.params.slug);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+
+    const today = getTodayISTDate();
+    const records = await getModuleData('curing', project.id);
+    const target = records.find(c => c.id === req.params.recordId);
+    if (!target) return res.status(404).json({ message: 'Curing record not found.' });
+
+    if (getRecordISTDate(target) !== today) {
+      return res.status(403).json({ message: 'Older curing logs cannot be deleted by supervisor.' });
+    }
+
+    await saveModuleData('curing', project.id, records.filter(c => c.id !== req.params.recordId));
+    broadcastProjectUpdate(project.id, 'curing');
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 // Existing public routes for shareable ledger URLs (/p/:slug/ledger)
 app.get('/api/public/projects/slug/:slug/expenses', async (req, res) => {
   try {

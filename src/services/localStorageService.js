@@ -96,6 +96,80 @@ export async function getPublicSnapshot(slug) {
   return res.json();
 }
 
+// ─── Supervisor Today-Only Portal ───
+export async function getSupervisorTodayData(slug) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/supervisor`);
+  if (!res.ok) return null;
+  return res.json();
+}
+
+export async function uploadSupervisorImage(slug, file) {
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/supervisor/upload`, {
+    method: 'POST',
+    body: formData
+  });
+  if (!res.ok) {
+    let msg = 'Upload failed';
+    try { const b = await res.json(); if (b?.message) msg = b.message; } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function addSupervisorPhoto(slug, { url, caption }) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/supervisor/photos`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, caption })
+  });
+  if (!res.ok) {
+    let msg = 'Failed to save photo';
+    try { const b = await res.json(); if (b?.message) msg = b.message; } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function deleteSupervisorPhoto(slug, photoId) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/supervisor/photos/${photoId}`, {
+    method: 'DELETE'
+  });
+  if (!res.ok) {
+    let msg = 'Failed to delete photo';
+    try { const b = await res.json(); if (b?.message) msg = b.message; } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function addSupervisorCuring(slug, { photoUrl, remarks }) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/supervisor/curing`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ photoUrl, remarks })
+  });
+  if (!res.ok) {
+    let msg = 'Failed to save curing photo';
+    try { const b = await res.json(); if (b?.message) msg = b.message; } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function deleteSupervisorCuring(slug, recordId) {
+  const res = await fetch(`${API_URL}/public/projects/slug/${slug}/supervisor/curing/${recordId}`, {
+    method: 'DELETE'
+  });
+  if (!res.ok) {
+    let msg = 'Failed to delete curing photo';
+    try { const b = await res.json(); if (b?.message) msg = b.message; } catch {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
 export function subscribeToPublicStream(slug, onUpdate, onStatusChange) {
   if (typeof EventSource === 'undefined') {
     onStatusChange?.('polling');
