@@ -224,7 +224,7 @@ export default function ProjectViewPage({ projectId: propProjectId, activeTab = 
         {activeTab === 'checklists' && <QualityChecklist projectId={projectId} canEdit={canEdit} />}
         {activeTab === 'issues' && <IssueTracker projectId={projectId} canEdit={canEdit} />}
         {activeTab === 'contacts' && (
-          <ContactsDirectory projectId={projectId} canEdit={canEdit}
+          <ContactsDirectory projectId={projectId} project={project} canEdit={canEdit}
             contacts={contacts} addContact={addContact} updateContact={updateContact} deleteContact={deleteContact} />
         )}
         {activeTab === 'meetings' && (
