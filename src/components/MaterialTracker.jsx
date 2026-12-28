@@ -145,19 +145,19 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         };
 
         try {
-          if (linkedPaymentId) {
-            const existing = payments.find(p => p.id === linkedPaymentId);
+          const existing = linkedPaymentId ? payments.find(p => p.id === linkedPaymentId) : null;
+          if (existing) {
             const currentBills = form.billUrls || [];
-            const existingBills = existing?.billUrls || [];
+            const existingBills = existing.billUrls || [];
             const mergedBills = [...new Set([...existingBills, ...currentBills])];
             const updatedData = {
-              ...(existing || {}),
+              ...existing,
               ...paymentData,
-              paidAmount: existing?.paidAmount || '0',
-              status: existing?.status || 'Pending',
-              billUrls: currentBills.length > 0 ? currentBills : mergedBills
+              paidAmount: existing.paidAmount || '0',
+              status: existing.status || 'Pending',
+              billUrls: currentBills.length > 0 ? mergedBills : existingBills
             };
-            await updatePayment(projectId, linkedPaymentId, updatedData);
+            await updatePayment(projectId, existing.id, updatedData);
           } else {
             const newPay = await addPayment(projectId, paymentData);
             linkedPaymentId = typeof newPay === 'object' ? newPay.id : newPay;
@@ -220,19 +220,19 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
       };
 
       try {
-        if (linkedPaymentId) {
-          const existing = payments.find(p => p.id === linkedPaymentId);
+        const existing = linkedPaymentId ? payments.find(p => p.id === linkedPaymentId) : null;
+        if (existing) {
           const currentBills = form.billUrls || [];
-          const existingBills = existing?.billUrls || [];
+          const existingBills = existing.billUrls || [];
           const mergedBills = [...new Set([...existingBills, ...currentBills])];
           const updatedData = {
-            ...(existing || {}),
+            ...existing,
             ...paymentData,
-            paidAmount: existing?.paidAmount || '0',
-            status: existing?.status || 'Pending',
-            billUrls: currentBills.length > 0 ? currentBills : mergedBills
+            paidAmount: existing.paidAmount || '0',
+            status: existing.status || 'Pending',
+            billUrls: currentBills.length > 0 ? mergedBills : existingBills
           };
-          await updatePayment(projectId, linkedPaymentId, updatedData);
+          await updatePayment(projectId, existing.id, updatedData);
         } else {
           const newPay = await addPayment(projectId, paymentData);
           linkedPaymentId = typeof newPay === 'object' ? newPay.id : newPay;

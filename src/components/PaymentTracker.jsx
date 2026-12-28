@@ -6,7 +6,7 @@ import { useToast } from '../contexts/ToastContext';
 const PAY_TYPES = ['Client Payment', 'Contractor Disbursement', 'Vendor Disbursement', 'Client Direct Payment (to Vendor)', 'Advance', 'Retention', 'Final Bill', 'Vendor', 'Omji Cash', 'Omji RTGS', 'Omji Cash/RTGS'];
 const PAY_STATUS = ['Pending', 'Partially Paid', 'Paid', 'Overdue'];
 
-export default function PaymentTracker({ projectId, canEdit, contacts = [], project, mode = 'all' }) {
+export default function PaymentTracker({ projectId, canEdit, contacts = [], materials = [], project, mode = 'all' }) {
   const [payments, setPayments] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState(null);
@@ -127,19 +127,41 @@ export default function PaymentTracker({ projectId, canEdit, contacts = [], proj
 
   const fmtAmt = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
 
+  const linkedMaterialBills = useMemo(() => {
+    const map = {};
+    (materials || []).forEach(m => {
+      if (!m?.linkedPaymentId) return;
+      const list = [
+        ...(Array.isArray(m.billUrls) ? m.billUrls : (m.billUrls ? [m.billUrls] : [])),
+        ...(m.billUrl ? [m.billUrl] : []),
+      ].filter(Boolean);
+      if (list.length > 0) {
+        map[m.linkedPaymentId] = [...new Set([...(map[m.linkedPaymentId] || []), ...list])];
+      }
+    });
+    return map;
+  }, [materials]);
+
   const modeFilteredPayments = useMemo(() => {
     return payments.map(p => {
+      const ownBills = [
+        ...(Array.isArray(p.billUrls) ? p.billUrls : (p.billUrls ? [p.billUrls] : [])),
+        ...(p.billUrl ? [p.billUrl] : []),
+      ].filter(Boolean);
+      const matBills = linkedMaterialBills[p.id] || [];
+      const mergedBills = [...new Set([...ownBills, ...matBills])];
+      const next = mergedBills.length > 0 ? { ...p, billUrls: mergedBills } : p;
       // Auto-correct missing paidAmount if marked as 'Paid'
-      if (p.status === 'Paid' && (!p.paidAmount || p.paidAmount === 0)) {
-        return { ...p, paidAmount: p.amount || 0 };
+      if (next.status === 'Paid' && (!next.paidAmount || next.paidAmount === 0)) {
+        return { ...next, paidAmount: next.amount || 0 };
       }
-      return p;
+      return next;
     }).filter(p => {
       if (mode === 'vendor') return ['Vendor', 'Vendor Disbursement', 'Contractor Disbursement', 'Material Bill', 'Omji Cash', 'Omji RTGS', 'Asset Purchase', 'Expense'].includes(p.type);
       if (mode === 'client') return ['Client Payment', 'Advance', 'Retention', 'Final Bill', 'Client Direct Payment (to Vendor)', 'Omji Cash/RTGS'].includes(p.type);
       return true;
     });
-  }, [payments, mode]);
+  }, [payments, linkedMaterialBills, mode]);
 
   const { totalAmount, totalPaid, totalPending, collectionPct, pendingOverdue, clientCollections, vendorDisbursements, directPayments, vendorModeVendorPaid, vendorModeOmjiCash, vendorModeOmjiRtgs, clientModeOmjiCashRtgs, vendorWise } = useMemo(() => {
     const totalAmount = modeFilteredPayments.reduce((s, p) => s + parseFloat(p.amount || 0), 0);

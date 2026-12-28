@@ -194,7 +194,7 @@ async function findProjectBySlug(slug) {
 async function buildPublicSnapshot(project) {
   const [
     rawTasks, photos, drawings, curing,
-    payments, paymentSchedule, contacts, clientRequests
+    payments, paymentSchedule, contacts, clientRequests, materials
   ] = await Promise.all([
     getTasks(project.id),
     getPhotos(project.id),
@@ -204,7 +204,20 @@ async function buildPublicSnapshot(project) {
     getModuleData('paymentSchedule', project.id),
     getModuleData('contacts', project.id),
     getModuleData('clientRequests', project.id),
+    getModuleData('materials', project.id),
   ]);
+
+  const linkedMatBills = {};
+  (materials || []).forEach(m => {
+    if (!m?.linkedPaymentId) return;
+    const list = [
+      ...(Array.isArray(m.billUrls) ? m.billUrls : (m.billUrls ? [m.billUrls] : [])),
+      ...(m.billUrl ? [m.billUrl] : []),
+    ].filter(Boolean);
+    if (list.length > 0) {
+      linkedMatBills[m.linkedPaymentId] = [...new Set([...(linkedMatBills[m.linkedPaymentId] || []), ...list])];
+    }
+  });
 
   const tasks = filterValidTasks(rawTasks).sort((a, b) => (a.order || 0) - (b.order || 0));
   const sortedPhotos = [...photos].sort((a, b) => new Date(b.createdAt || b.date || 0) - new Date(a.createdAt || a.date || 0));
@@ -214,6 +227,15 @@ async function buildPublicSnapshot(project) {
   const sortedSchedule = [...paymentSchedule].sort((a, b) => (a.order || 0) - (b.order || 0));
   const clientPayments = payments
     .filter(p => CLIENT_PAY_TYPES.includes(p.type))
+    .map(p => {
+      const ownBills = [
+        ...(Array.isArray(p.billUrls) ? p.billUrls : (p.billUrls ? [p.billUrls] : [])),
+        ...(p.billUrl ? [p.billUrl] : []),
+      ].filter(Boolean);
+      const matBills = linkedMatBills[p.id] || [];
+      const merged = [...new Set([...ownBills, ...matBills])];
+      return merged.length > 0 ? { ...p, billUrls: merged } : p;
+    })
     .sort((a, b) => (a.order || 0) - (b.order || 0));
 
   const insights = computeProjectInsights(project, tasks, sortedPhotos, clientPayments, sortedSchedule);
