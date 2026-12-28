@@ -97,11 +97,9 @@ export function exportMaterialUsagePDF({ project, materials = [], includePrice =
     (a, b) => a.category.localeCompare(b.category) || b.totalQty - a.totalQty
   );
 
-  const sortedEntries = [...receiptList].sort((a, b) => {
-    const catCmp = (a.category || '').localeCompare(b.category || '');
-    if (catCmp !== 0) return catCmp;
-    return new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0);
-  });
+  const sortedEntries = [...receiptList].sort(
+    (a, b) => new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0)
+  );
 
   const grandTotalSpend = receiptList.reduce(
     (s, m) => s + Number(m.received || 0) * Number(m.rate || 0),
