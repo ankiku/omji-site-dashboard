@@ -626,7 +626,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                   onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
                 >
                   <span>📦 Without Price</span>
-                  <span style={{ fontSize: '0.66rem', color: 'var(--concrete)', fontWeight: 400 }}>Quantities only (received, used, balance)</span>
+                  <span style={{ fontSize: '0.66rem', color: 'var(--concrete)', fontWeight: 400 }}>Quantities only (no rates or prices)</span>
                 </button>
               </div>
             )}

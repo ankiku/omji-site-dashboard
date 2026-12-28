@@ -66,100 +66,88 @@ function escapeHtml(val) {
 }
 
 /**
- * Generates a shareable Material Usage & Stock Summary PDF showing
- * a top total-quantity summary table by category/material and a detailed
- * breakdown of received, used/consumed, and remaining stock.
- * Supports `includePrice` (true = with rates & spend, false = quantities only).
+ * Generates a shareable Material Usage & Stock Summary PDF:
+ * - Top table: Category | Total Quantity (+ Total Spend when includePrice=true)
+ * - Below table: Category | Material | Date | Unit | Quantity (+ Rate, Total Spend when includePrice=true)
  */
 export function exportMaterialUsagePDF({ project, materials = [], includePrice = true }) {
-  const list = (materials || []).filter(m => m.category !== 'Subcontractor Payment');
-  const map = {};
+  const receiptList = (materials || []).filter(
+    m => m.category !== 'Subcontractor Payment' && Number(m.received || 0) > 0
+  );
+
   const catTotalsMap = {};
-  let receiptCount = 0;
-  let consumptionCount = 0;
-
-  list.forEach(m => {
+  receiptList.forEach(m => {
     const rec = Number(m.received || 0);
-    const con = Number(m.consumed || 0);
     const rate = Number(m.rate || 0);
-    if (rec > 0) receiptCount++;
-    if (con > 0) consumptionCount++;
-
     const catLabel = m.category === 'RMC' && m.rmcGrade ? `RMC (${m.rmcGrade})` : (m.category || 'Other');
-    const key = `${m.category || 'Other'}|${m.name || 'Material'}|${m.unit || ''}`;
-    if (!map[key]) {
-      map[key] = {
-        category: m.category || 'Other',
-        name: m.name || 'Material',
-        unit: m.unit || '',
-        received: 0,
-        consumed: 0,
-        totalCost: 0,
-      };
-    }
-    map[key].received += rec;
-    map[key].consumed += con;
-    map[key].totalCost += rec * rate;
-
-    // Aggregate top-level total quantity per category + unit
     const catKey = `${catLabel}|${m.unit || ''}`;
     if (!catTotalsMap[catKey]) {
       catTotalsMap[catKey] = {
         category: catLabel,
         unit: m.unit || '',
-        received: 0,
-        consumed: 0,
+        totalQty: 0,
         totalCost: 0,
       };
     }
-    catTotalsMap[catKey].received += rec;
-    catTotalsMap[catKey].consumed += con;
+    catTotalsMap[catKey].totalQty += rec;
     catTotalsMap[catKey].totalCost += rec * rate;
   });
 
-  const items = Object.values(map).sort((a, b) =>
-    a.category.localeCompare(b.category) || a.name.localeCompare(b.name)
+  const categoryTotals = Object.values(catTotalsMap).sort(
+    (a, b) => a.category.localeCompare(b.category) || b.totalQty - a.totalQty
   );
-  const categoryTotals = Object.values(catTotalsMap)
-    .filter(c => c.received > 0 || c.consumed > 0)
-    .sort((a, b) => a.category.localeCompare(b.category) || b.received - a.received);
 
-  const grandTotalSpend = items.reduce((s, i) => s + i.totalCost, 0);
-  const uniqueCategoriesCount = new Set(items.map(i => i.category)).size;
+  const sortedEntries = [...receiptList].sort((a, b) => {
+    const catCmp = (a.category || '').localeCompare(b.category || '');
+    if (catCmp !== 0) return catCmp;
+    return new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0);
+  });
+
+  const grandTotalSpend = receiptList.reduce(
+    (s, m) => s + Number(m.received || 0) * Number(m.rate || 0),
+    0
+  );
+  const uniqueMaterialsCount = new Set(
+    receiptList.map(m => `${m.category || ''}|${m.name || ''}`)
+  ).size;
+  const uniqueCategoriesCount = new Set(receiptList.map(m => m.category || 'Other')).size;
 
   const fmtAmt = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
   const fmtQty = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const fmtDate = (d) => {
+    if (!d) return '—';
+    try {
+      return new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+    } catch {
+      return String(d);
+    }
+  };
   const now = new Date().toLocaleDateString('en-IN', {
     day: '2-digit', month: 'short', year: 'numeric',
     hour: '2-digit', minute: '2-digit'
   });
 
-  const catSummaryRowsHtml = categoryTotals.map(c => {
-    const balance = c.received - c.consumed;
-    return `
-      <tr>
-        <td style="padding:8px 12px;border-bottom:1px solid #EAE5DA;font-weight:700;color:#1C1A17;">${escapeHtml(c.category)}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:800;color:#059669;">${fmtQty(c.received)} ${escapeHtml(c.unit)}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:600;color:#C4441E;">${fmtQty(c.consumed)} ${escapeHtml(c.unit)}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:700;color:#1C1A17;">${fmtQty(balance)} ${escapeHtml(c.unit)}</td>
-        ${includePrice ? `<td style="padding:8px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:700;color:#1C1A17;">${fmtAmt(c.totalCost)}</td>` : ''}
-      </tr>
-    `;
-  }).join('');
+  const catSummaryRowsHtml = categoryTotals.map(c => `
+    <tr>
+      <td style="padding:8px 12px;border-bottom:1px solid #EAE5DA;font-weight:700;color:#1C1A17;">${escapeHtml(c.category)}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:800;color:#059669;">${fmtQty(c.totalQty)}${c.unit ? ' ' + escapeHtml(c.unit) : ''}</td>
+      ${includePrice ? `<td style="padding:8px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:700;color:#1C1A17;">${fmtAmt(c.totalCost)}</td>` : ''}
+    </tr>
+  `).join('');
 
-  const rowsHtml = items.map(item => {
-    const balance = item.received - item.consumed;
-    const avgRate = item.received > 0 && item.totalCost > 0 ? item.totalCost / item.received : 0;
+  const rowsHtml = sortedEntries.map(m => {
+    const qty = Number(m.received || 0);
+    const rate = Number(m.rate || 0);
+    const total = qty * rate;
     return `
       <tr>
-        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;color:#6E665B;font-size:0.75rem;font-weight:600;">${escapeHtml(item.category)}</td>
-        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;font-weight:700;color:#1C1A17;">${escapeHtml(item.name)}</td>
-        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;color:#6E665B;">${escapeHtml(item.unit || '—')}</td>
-        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:600;color:#059669;">${fmtQty(item.received)}</td>
-        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:600;color:#C4441E;">${fmtQty(item.consumed)}</td>
-        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:700;color:#1C1A17;">${fmtQty(balance)}</td>
-        ${includePrice ? `<td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;text-align:right;color:#6E665B;">${avgRate > 0 ? fmtAmt(avgRate) : '—'}</td>` : ''}
-        ${includePrice ? `<td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:700;color:#1C1A17;">${fmtAmt(item.totalCost)}</td>` : ''}
+        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;color:#6E665B;font-size:0.75rem;font-weight:600;">${escapeHtml(m.category || 'Other')}</td>
+        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;font-weight:700;color:#1C1A17;">${escapeHtml(m.name || 'Material')}</td>
+        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;color:#6E665B;white-space:nowrap;">${fmtDate(m.date || m.createdAt)}</td>
+        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;color:#6E665B;">${escapeHtml(m.unit || '—')}</td>
+        <td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:700;color:#059669;">${fmtQty(qty)}</td>
+        ${includePrice ? `<td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;text-align:right;color:#6E665B;">${rate > 0 ? fmtAmt(rate) : '—'}</td>` : ''}
+        ${includePrice ? `<td style="padding:9px 12px;border-bottom:1px solid #EAE5DA;text-align:right;font-weight:700;color:#1C1A17;">${total > 0 ? fmtAmt(total) : '—'}</td>` : ''}
       </tr>
     `;
   }).join('');
@@ -167,15 +155,14 @@ export function exportMaterialUsagePDF({ project, materials = [], includePrice =
   const kpisHtml = includePrice
     ? `
       <div class="kpi"><div class="l">Total Material Spend</div><div class="v">${fmtAmt(grandTotalSpend)}</div></div>
-      <div class="kpi"><div class="l">Materials Tracked</div><div class="v" style="color:#059669;">${items.length}</div></div>
-      <div class="kpi"><div class="l">Purchase Receipts</div><div class="v">${receiptCount}</div></div>
-      <div class="kpi"><div class="l">Usage Logs</div><div class="v">${consumptionCount}</div></div>
+      <div class="kpi"><div class="l">Materials Tracked</div><div class="v" style="color:#059669;">${uniqueMaterialsCount}</div></div>
+      <div class="kpi"><div class="l">Categories</div><div class="v">${uniqueCategoriesCount}</div></div>
+      <div class="kpi"><div class="l">Total Entries</div><div class="v">${receiptList.length}</div></div>
     `
     : `
-      <div class="kpi"><div class="l">Materials Tracked</div><div class="v" style="color:#059669;">${items.length}</div></div>
+      <div class="kpi"><div class="l">Materials Tracked</div><div class="v" style="color:#059669;">${uniqueMaterialsCount}</div></div>
       <div class="kpi"><div class="l">Categories</div><div class="v">${uniqueCategoriesCount}</div></div>
-      <div class="kpi"><div class="l">Purchase Receipts</div><div class="v">${receiptCount}</div></div>
-      <div class="kpi"><div class="l">Usage Logs</div><div class="v">${consumptionCount}</div></div>
+      <div class="kpi"><div class="l">Total Entries</div><div class="v">${receiptList.length}</div></div>
     `;
 
   const html = `<!DOCTYPE html>
@@ -190,7 +177,7 @@ export function exportMaterialUsagePDF({ project, materials = [], includePrice =
     }
     body { font-family: 'Segoe UI', system-ui, sans-serif; color: #1C1A17; margin: 0; padding: 28px; background: #fff; }
     .hdr { display:flex; justify-content:space-between; align-items:flex-end; border-bottom:3px solid #B8935A; padding-bottom:14px; margin-bottom:18px; }
-    .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:20px; }
+    .kpis { display:grid; grid-template-columns:repeat(${includePrice ? 4 : 3},1fr); gap:10px; margin-bottom:20px; }
     .kpi { background:#FAF8F4; border:1px solid #EAE5DA; border-radius:8px; padding:10px 12px; }
     .kpi .l { font-size:0.62rem; text-transform:uppercase; letter-spacing:0.06em; color:#6E665B; font-weight:700; }
     .kpi .v { font-size:1.25rem; font-weight:800; color:#1C1A17; margin-top:3px; }
@@ -220,14 +207,12 @@ export function exportMaterialUsagePDF({ project, materials = [], includePrice =
   <div class="kpis">${kpisHtml}</div>
 
   ${categoryTotals.length > 0 ? `
-    <div class="sec-title">Total Quantity Summary by Material Category</div>
+    <div class="sec-title">Total Quantity by Category</div>
     <table>
       <thead>
         <tr>
-          <th>Material / Category</th>
-          <th style="text-align:right;">Total Received</th>
-          <th style="text-align:right;">Total Used</th>
-          <th style="text-align:right;">Balance</th>
+          <th>Category</th>
+          <th style="text-align:right;">Total Quantity</th>
           ${includePrice ? '<th style="text-align:right;">Total Spend</th>' : ''}
         </tr>
       </thead>
@@ -235,25 +220,24 @@ export function exportMaterialUsagePDF({ project, materials = [], includePrice =
     </table>
   ` : ''}
 
-  <div class="sec-title">Detailed Item-Wise Material Breakdown</div>
+  <div class="sec-title">Material Entries</div>
   <table>
     <thead>
       <tr>
         <th>Category</th>
         <th>Material</th>
+        <th>Date</th>
         <th>Unit</th>
-        <th style="text-align:right;">Received</th>
-        <th style="text-align:right;">Used</th>
-        <th style="text-align:right;">Balance</th>
-        ${includePrice ? '<th style="text-align:right;">Avg Rate</th>' : ''}
+        <th style="text-align:right;">Quantity</th>
+        ${includePrice ? '<th style="text-align:right;">Rate</th>' : ''}
         ${includePrice ? '<th style="text-align:right;">Total Spend</th>' : ''}
       </tr>
     </thead>
     <tbody>
-      ${rowsHtml || `<tr><td colspan="${includePrice ? 8 : 6}" style="padding:16px;text-align:center;color:#6E665B;">No material records found.</td></tr>`}
-      ${includePrice && items.length > 0 ? `
+      ${rowsHtml || `<tr><td colspan="${includePrice ? 7 : 5}" style="padding:16px;text-align:center;color:#6E665B;">No material records found.</td></tr>`}
+      ${includePrice && receiptList.length > 0 ? `
         <tr style="background:#FAF8F4;font-weight:800;">
-          <td colspan="7" style="padding:11px 12px;border-top:2px solid #1C1A17;text-align:right;">GRAND TOTAL</td>
+          <td colspan="6" style="padding:11px 12px;border-top:2px solid #1C1A17;text-align:right;">GRAND TOTAL</td>
           <td style="padding:11px 12px;border-top:2px solid #1C1A17;text-align:right;color:#1C1A17;">${fmtAmt(grandTotalSpend)}</td>
         </tr>
       ` : ''}
@@ -262,7 +246,7 @@ export function exportMaterialUsagePDF({ project, materials = [], includePrice =
 
   <div class="ftr">
     <span>Omji Construction — Material Usage Report</span>
-    <span>${items.length} unique materials · ${list.length} total entries</span>
+    <span>${uniqueMaterialsCount} unique materials · ${receiptList.length} total entries</span>
   </div>
 </body>
 </html>`;
