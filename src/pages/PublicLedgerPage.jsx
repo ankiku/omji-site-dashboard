@@ -44,6 +44,7 @@ export default function PublicLedgerPage() {
   const [matSearch, setMatSearch] = useState('');
   const [matSummaryView, setMatSummaryView] = useState(''); // '' | 'vendor' | 'category'
   const [matSortBy, setMatSortBy] = useState('date-desc');
+  const [showPdfMenu, setShowPdfMenu] = useState(false);
 
   useEffect(() => {
     async function load() {
@@ -269,9 +270,46 @@ export default function PublicLedgerPage() {
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {viewType === 'materials' && (
-              <button className="share-btn" onClick={() => exportMaterialUsagePDF({ project, materials })}>
-                📄 Export Material PDF
-              </button>
+              <div style={{ position: 'relative' }}>
+                <button className="share-btn" onClick={() => setShowPdfMenu(v => !v)}>
+                  📄 Export Material PDF ▾
+                </button>
+                {showPdfMenu && (
+                  <div
+                    style={{
+                      position: 'absolute', right: 0, top: 'calc(100% + 6px)', zIndex: 40,
+                      background: 'var(--paper)', border: '1px solid var(--hairline)',
+                      borderRadius: '10px', boxShadow: '0 10px 28px rgba(0,0,0,0.14)',
+                      minWidth: '220px', padding: '6px', display: 'flex', flexDirection: 'column', gap: '4px'
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => { setShowPdfMenu(false); exportMaterialUsagePDF({ project, materials, includePrice: true }); }}
+                      style={{
+                        textAlign: 'left', padding: '8px 10px', border: 'none', borderRadius: '7px',
+                        background: 'transparent', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink)'
+                      }}
+                      onMouseEnter={e => e.currentTarget.style.background = 'var(--paper-2)'}
+                      onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+                    >
+                      💰 With Price (Rates &amp; Spend)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setShowPdfMenu(false); exportMaterialUsagePDF({ project, materials, includePrice: false }); }}
+                      style={{
+                        textAlign: 'left', padding: '8px 10px', border: 'none', borderRadius: '7px',
+                        background: 'transparent', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink)'
+                      }}
+                      onMouseEnter={e => e.currentTarget.style.background = 'var(--paper-2)'}
+                      onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+                    >
+                      📦 Without Price (Quantities Only)
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
             <button className="share-btn" onClick={handleCopyLink}>📋 Copy Share Link</button>
           </div>

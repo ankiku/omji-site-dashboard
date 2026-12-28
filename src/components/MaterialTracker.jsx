@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { addMaterial, updateMaterial, deleteMaterial, subscribeToMaterials, uploadPhoto, addPayment, updatePayment, subscribeToPayments } from '../services/localStorageService';
 import { useToast } from '../contexts/ToastContext';
 import { useConfirmDialog } from './ConfirmDialog';
@@ -62,6 +62,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
   const [showCustomUnitForm, setShowCustomUnitForm] = useState(false);
   const [customCatInput, setCustomCatInput] = useState('');
   const [customUnitInput, setCustomUnitInput] = useState('');
+  const [showPdfMenu, setShowPdfMenu] = useState(false);
 
   // Custom categories/units from localStorage
   const [customCategories, setCustomCategories] = useState(() => getCustomList(projectId, 'categories'));
@@ -581,14 +582,55 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
           <p style={{ fontSize: '.72rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)' }}>{materials.length} transactions · {stockItems.length} unique materials{totalSubPaid > 0 ? ` · ${fmtAmt(totalSubPaid)} to subcontractors` : ''}</p>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-outline btn-sm"
-            onClick={() => exportMaterialUsagePDF({ project, materials })}
-            title="Export Material Usage & Stock Summary PDF to share"
-          >
-            📄 Export Material PDF
-          </button>
+          <div style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => setShowPdfMenu(v => !v)}
+              title="Export Material Usage & Stock Summary PDF"
+            >
+              📄 Export Material PDF ▾
+            </button>
+            {showPdfMenu && (
+              <div
+                style={{
+                  position: 'absolute', right: 0, top: 'calc(100% + 6px)', zIndex: 40,
+                  background: 'var(--paper)', border: '1px solid var(--hairline)',
+                  borderRadius: '10px', boxShadow: '0 10px 28px rgba(0,0,0,0.14)',
+                  minWidth: '230px', padding: '6px', display: 'flex', flexDirection: 'column', gap: '4px'
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => { setShowPdfMenu(false); exportMaterialUsagePDF({ project, materials, includePrice: true }); }}
+                  style={{
+                    textAlign: 'left', padding: '8px 10px', border: 'none', borderRadius: '7px',
+                    background: 'transparent', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 600,
+                    color: 'var(--ink)', display: 'flex', flexDirection: 'column', gap: '2px'
+                  }}
+                  onMouseEnter={e => e.currentTarget.style.background = 'var(--paper-2)'}
+                  onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+                >
+                  <span>💰 With Price</span>
+                  <span style={{ fontSize: '0.66rem', color: 'var(--concrete)', fontWeight: 400 }}>Includes avg rates &amp; total spend</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowPdfMenu(false); exportMaterialUsagePDF({ project, materials, includePrice: false }); }}
+                  style={{
+                    textAlign: 'left', padding: '8px 10px', border: 'none', borderRadius: '7px',
+                    background: 'transparent', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 600,
+                    color: 'var(--ink)', display: 'flex', flexDirection: 'column', gap: '2px'
+                  }}
+                  onMouseEnter={e => e.currentTarget.style.background = 'var(--paper-2)'}
+                  onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+                >
+                  <span>📦 Without Price</span>
+                  <span style={{ fontSize: '0.66rem', color: 'var(--concrete)', fontWeight: 400 }}>Quantities only (received, used, balance)</span>
+                </button>
+              </div>
+            )}
+          </div>
           {project?.slug && (
             <button type="button" className="btn btn-outline btn-sm" onClick={handleShare}>
               🔗 Share Link
