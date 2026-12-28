@@ -2,7 +2,6 @@ import { useState, useEffect, useMemo } from 'react';
 import { addPayment, updatePayment, deletePayment, subscribeToPayments, uploadPhoto } from '../services/localStorageService';
 import { exportTableToPDF } from '../utils/pdfExporter';
 import { useToast } from '../contexts/ToastContext';
-import PaymentScheduleEditor from './PaymentScheduleEditor';
 
 const PAY_TYPES = ['Client Payment', 'Contractor Disbursement', 'Vendor Disbursement', 'Client Direct Payment (to Vendor)', 'Advance', 'Retention', 'Final Bill', 'Vendor', 'Omji Cash', 'Omji RTGS', 'Omji Cash/RTGS'];
 const PAY_STATUS = ['Pending', 'Partially Paid', 'Paid', 'Overdue'];
@@ -333,15 +332,6 @@ export default function PaymentTracker({ projectId, canEdit, contacts = [], proj
         .pay-totals-banner { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; background:var(--paper); border:1.5px solid var(--gold); border-radius:var(--radius); padding:14px 18px; margin-bottom:var(--sp-lg); }
         .pay-totals-item { display:flex; flex-direction:column; gap:2px; }
       `}} />
-
-      {/* ── Phase-Wise Client Payment Schedule ── */}
-      {mode === 'client' && (
-        <PaymentScheduleEditor
-          projectId={projectId}
-          project={project}
-          canEdit={canEdit}
-        />
-      )}
 
       {/* ── Header ── */}
       <div className="module-header" style={{ marginBottom: 'var(--sp-md)' }}>

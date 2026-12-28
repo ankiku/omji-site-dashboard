@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import Topbar from '../components/Topbar';
 import { getProjectBySlug, getPublicExpenses, getPublicPayments, getPublicContacts, getPublicMaterials } from '../services/localStorageService';
+import { exportMaterialUsagePDF } from '../utils/pdfExporter';
 import { useToast } from '../contexts/ToastContext';
 
 const fmtAmt = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
@@ -266,7 +267,14 @@ export default function PublicLedgerPage() {
               {project.name} — {filterContact || (localContactId && contactMap[localContactId]?.name) || 'All Entries'}
             </p>
           </div>
-          <button className="share-btn" onClick={handleCopyLink}>📋 Copy Share Link</button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {viewType === 'materials' && (
+              <button className="share-btn" onClick={() => exportMaterialUsagePDF({ project, materials })}>
+                📄 Export Material PDF
+              </button>
+            )}
+            <button className="share-btn" onClick={handleCopyLink}>📋 Copy Share Link</button>
+          </div>
         </div>
 
         {/* Filters */}
