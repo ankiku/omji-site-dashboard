@@ -57,6 +57,8 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
   const [sortDir, setSortDir] = useState('asc');
   const [activeView, setActiveView] = useState('stock'); // 'stock' | 'vendor' | 'kpi'
   const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [showCustomCatForm, setShowCustomCatForm] = useState(false);
   const [showCustomUnitForm, setShowCustomUnitForm] = useState(false);
@@ -118,15 +120,72 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     toast.success(`Unit "${val}" added`);
   };
 
+  const syncLinkedPayment = async ({ currentLinkedId, materialId, paymentData, fallbackMilestonePrefix, fallbackDate }) => {
+    let pid = typeof currentLinkedId === 'object' && currentLinkedId !== null ? currentLinkedId.id : currentLinkedId;
+    let existing = pid ? payments.find(p => p.id === pid) : null;
+
+    // Fallback match for legacy entries that lack linkedPaymentId
+    if (!existing && materialId) {
+      existing = payments.find(p => p.linkedMaterialId === materialId) || null;
+      if (existing) pid = existing.id;
+    }
+    if (!existing && fallbackMilestonePrefix && fallbackDate) {
+      existing = payments.find(p =>
+        String(p.milestone || '').startsWith(fallbackMilestonePrefix) &&
+        String(p.dueDate || '') === String(fallbackDate)
+      ) || null;
+      if (existing) pid = existing.id;
+    }
+
+    const currentBills = paymentData.billUrls || [];
+    const buildUpdatedPayload = (base) => {
+      const existingBills = Array.isArray(base?.billUrls) ? base.billUrls : [];
+      const mergedBills = [...new Set([...existingBills, ...currentBills])];
+      return {
+        ...(base || {}),
+        ...paymentData,
+        ...(materialId ? { linkedMaterialId: materialId } : {}),
+        paidAmount: base?.paidAmount || '0',
+        status: base?.status || 'Pending',
+        billUrls: currentBills.length > 0 ? mergedBills : existingBills,
+      };
+    };
+
+    if (pid) {
+      try {
+        await updatePayment(projectId, pid, buildUpdatedPayload(existing));
+        return pid;
+      } catch (err) {
+        // Only create a new payment if the old record truly no longer exists (404)
+        const msg = String(err?.message || '').toLowerCase();
+        if (!msg.includes('not found') && !msg.includes('404')) {
+          console.error('Failed to update linked payment:', err);
+          return pid;
+        }
+      }
+    }
+
+    const newPay = await addPayment(projectId, {
+      ...paymentData,
+      ...(materialId ? { linkedMaterialId: materialId } : {}),
+    });
+    return typeof newPay === 'object' && newPay !== null ? newPay.id : newPay;
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (saving || uploading) return;
     if (form.txType === 'Subcontractor Payment') {
       const amt = parseFloat(form.subcontractorAmount) || 0;
       if (amt <= 0) { toast.error('Amount must be > 0'); return; }
-      let linkedPaymentId = form.linkedPaymentId;
+      setSaving(true);
+      let linkedPaymentId = typeof form.linkedPaymentId === 'object' && form.linkedPaymentId !== null
+        ? form.linkedPaymentId.id
+        : form.linkedPaymentId;
 
-      if (form.paymentResponsibility && form.paymentResponsibility !== 'None' && amt > 0) {
-        const isClientDirect = form.paymentResponsibility === 'Client';
+      const resp = form.paymentResponsibility === 'Client' ? 'Client' : 'Omji';
+      if (amt > 0) {
+        const isClientDirect = resp === 'Client';
         const subName = form.subcontractorName || (contacts.find(c => c.id === form.contactId)?.name) || 'Subcontractor';
         const paymentData = {
           milestone: `Subcontractor Payment: ${subName}`,
@@ -145,23 +204,13 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         };
 
         try {
-          const existing = linkedPaymentId ? payments.find(p => p.id === linkedPaymentId) : null;
-          if (existing) {
-            const currentBills = form.billUrls || [];
-            const existingBills = existing.billUrls || [];
-            const mergedBills = [...new Set([...existingBills, ...currentBills])];
-            const updatedData = {
-              ...existing,
-              ...paymentData,
-              paidAmount: existing.paidAmount || '0',
-              status: existing.status || 'Pending',
-              billUrls: currentBills.length > 0 ? mergedBills : existingBills
-            };
-            await updatePayment(projectId, existing.id, updatedData);
-          } else {
-            const newPay = await addPayment(projectId, paymentData);
-            linkedPaymentId = typeof newPay === 'object' ? newPay.id : newPay;
-          }
+          linkedPaymentId = await syncLinkedPayment({
+            currentLinkedId: linkedPaymentId,
+            materialId: editId,
+            paymentData,
+            fallbackMilestonePrefix: `Subcontractor Payment: ${subName}`,
+            fallbackDate: paymentData.dueDate,
+          });
         } catch (err) {
           console.error('Failed to create/update linked payment', err);
         }
@@ -180,7 +229,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         subcontractorPayment: amt,
         billUrls: form.billUrls || [],
         contactId: form.contactId,
-        paymentResponsibility: form.paymentResponsibility,
+        paymentResponsibility: resp,
         linkedPaymentId
       };
       try {
@@ -188,19 +237,24 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         else { await addMaterial(projectId, data); toast.success('Payment logged'); }
         resetForm();
       } catch (err) { toast.error('Failed: ' + err.message); }
+      setSaving(false);
       return;
     }
 
     const qty = parseFloat(form.quantity) || 0;
     if (qty <= 0) { toast.error('Quantity must be > 0'); return; }
+    setSaving(true);
 
     const effectiveName = form.category === 'RMC' ? `RMC — ${form.rmcGrade}` : form.name;
     const totalAmount = qty * (parseFloat(form.rate) || 0);
 
-    let linkedPaymentId = form.linkedPaymentId;
+    let linkedPaymentId = typeof form.linkedPaymentId === 'object' && form.linkedPaymentId !== null
+      ? form.linkedPaymentId.id
+      : form.linkedPaymentId;
 
-    if (form.txType === 'Receipt' && form.paymentResponsibility && form.paymentResponsibility !== 'None') {
-      const isClientDirect = form.paymentResponsibility === 'Client';
+    const resp = form.paymentResponsibility === 'Client' ? 'Client' : 'Omji';
+    if (form.txType === 'Receipt') {
+      const isClientDirect = resp === 'Client';
       const vendorName = form.vendor || (contacts.find(c => c.id === form.contactId)?.name) || 'Supplier';
       const payAmt = totalAmount > 0 ? String(totalAmount) : '0';
       const paymentData = {
@@ -220,23 +274,13 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
       };
 
       try {
-        const existing = linkedPaymentId ? payments.find(p => p.id === linkedPaymentId) : null;
-        if (existing) {
-          const currentBills = form.billUrls || [];
-          const existingBills = existing.billUrls || [];
-          const mergedBills = [...new Set([...existingBills, ...currentBills])];
-          const updatedData = {
-            ...existing,
-            ...paymentData,
-            paidAmount: existing.paidAmount || '0',
-            status: existing.status || 'Pending',
-            billUrls: currentBills.length > 0 ? mergedBills : existingBills
-          };
-          await updatePayment(projectId, existing.id, updatedData);
-        } else {
-          const newPay = await addPayment(projectId, paymentData);
-          linkedPaymentId = typeof newPay === 'object' ? newPay.id : newPay;
-        }
+        linkedPaymentId = await syncLinkedPayment({
+          currentLinkedId: linkedPaymentId,
+          materialId: editId,
+          paymentData,
+          fallbackMilestonePrefix: `Material Bill: ${effectiveName}`,
+          fallbackDate: paymentData.dueDate,
+        });
       } catch (err) {
         console.error('Failed to create/update linked payment', err);
       }
@@ -255,7 +299,7 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
       consumed: form.txType === 'Consumption' ? qty : 0,
       billUrls: form.billUrls || [],
       contactId: form.contactId,
-      paymentResponsibility: form.paymentResponsibility,
+      paymentResponsibility: form.txType === 'Receipt' ? resp : form.paymentResponsibility,
       linkedPaymentId
     };
     try {
@@ -263,11 +307,15 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
       else { await addMaterial(projectId, data); toast.success('Transaction logged'); }
       resetForm();
     } catch (err) { toast.error('Failed: ' + err.message); }
+    setSaving(false);
   };
 
   const handleEdit = (m) => {
     const isSub = m.category === 'Subcontractor Payment';
     const isR = (m.received || 0) > 0;
+    const normLinkedId = typeof m.linkedPaymentId === 'object' && m.linkedPaymentId !== null
+      ? m.linkedPaymentId.id
+      : (m.linkedPaymentId || null);
     setForm({
       name: m.name || '',
       category: m.category || 'Cement',
@@ -283,8 +331,8 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
       subcontractorName: m.vendor || '',
       subcontractorAmount: String(m.subcontractorPayment || ''),
       contactId: m.contactId || '',
-      paymentResponsibility: m.paymentResponsibility || 'None',
-      linkedPaymentId: m.linkedPaymentId || null
+      paymentResponsibility: m.paymentResponsibility === 'Client' ? 'Client' : 'Omji',
+      linkedPaymentId: normLinkedId
     });
     setEditId(m.id);
     setShowForm(true);
@@ -490,6 +538,69 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     if (!total) return { rPct: 50, cPct: 50 };
     return { rPct: (tR / total) * 100, cPct: (tC / total) * 100 };
   }, [materials]);
+
+  const unlinkedMaterials = useMemo(() => {
+    const paymentIds = new Set(payments.map(p => p.id));
+    return materials.filter(m => {
+      const isSub = m.category === 'Subcontractor Payment';
+      const isR = !isSub && (m.received || 0) > 0;
+      if (!isSub && !isR) return false;
+      const pid = typeof m.linkedPaymentId === 'object' && m.linkedPaymentId !== null ? m.linkedPaymentId.id : m.linkedPaymentId;
+      return !pid || !paymentIds.has(pid) || !m.paymentResponsibility || m.paymentResponsibility === 'None';
+    });
+  }, [materials, payments]);
+
+  const handleSyncAllUnlinked = async () => {
+    if (syncingAll || unlinkedMaterials.length === 0) return;
+    setSyncingAll(true);
+    let synced = 0;
+    try {
+      for (const m of unlinkedMaterials) {
+        const isSub = m.category === 'Subcontractor Payment';
+        const resp = m.paymentResponsibility === 'Client' ? 'Client' : 'Omji';
+        const isClientDirect = resp === 'Client';
+        const totalAmt = isSub
+          ? (parseFloat(m.subcontractorPayment) || 0)
+          : ((parseFloat(m.received) || 0) * (parseFloat(m.rate) || 0));
+        const vendorName = m.vendor || (contacts.find(c => c.id === m.contactId)?.name) || (isSub ? 'Subcontractor' : 'Supplier');
+        const paymentData = {
+          milestone: isSub
+            ? `Subcontractor Payment: ${vendorName}`
+            : `Material Bill: ${m.name}${m.received ? ` (${m.received} ${m.unit || ''})` : ''}`,
+          type: isClientDirect
+            ? 'Client Direct Payment (to Vendor)'
+            : (isSub ? 'Contractor Disbursement' : 'Vendor Disbursement'),
+          amount: totalAmt > 0 ? String(totalAmt) : '0',
+          paidAmount: '0',
+          status: 'Pending',
+          dueDate: m.date || new Date().toISOString().split('T')[0],
+          paidDate: '',
+          linkedPhase: '',
+          contactId: isClientDirect ? '' : (m.contactId || ''),
+          vendorContactId: isClientDirect ? (m.contactId || '') : '',
+          notes: isSub ? (m.notes || `Subcontractor: ${vendorName}`) : `Vendor: ${vendorName}${m.notes ? ` · ${m.notes}` : ''}`,
+          billUrls: Array.isArray(m.billUrls) ? m.billUrls : (m.billUrl ? [m.billUrl] : []),
+          order: String(Date.now()).slice(-5),
+        };
+        const newPid = await syncLinkedPayment({
+          currentLinkedId: m.linkedPaymentId,
+          materialId: m.id,
+          paymentData,
+          fallbackMilestonePrefix: isSub ? `Subcontractor Payment: ${vendorName}` : `Material Bill: ${m.name}`,
+          fallbackDate: paymentData.dueDate,
+        });
+        await updateMaterial(projectId, m.id, {
+          paymentResponsibility: resp,
+          linkedPaymentId: newPid,
+        });
+        synced++;
+      }
+      toast.success(`Connected ${synced} material entry(ies) to their respective payment ledger!`);
+    } catch (err) {
+      toast.error('Sync failed: ' + err.message);
+    }
+    setSyncingAll(false);
+  };
 
   const handleExportPDF = () => {
     const headers = ['Date', 'Type', 'Category', 'Material', 'Qty', 'Unit', 'Rate', 'Total', 'Vendor/Sub', 'Notes'];
@@ -927,6 +1038,17 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
           <div style={{ fontSize: '.68rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.06em', color: 'var(--concrete)', fontFamily: 'var(--font-mono)' }}>Transaction Ledger ({filteredTx.length})</div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            {canEdit && unlinkedMaterials.length > 0 && (
+              <button
+                type="button"
+                onClick={handleSyncAllUnlinked}
+                disabled={syncingAll}
+                style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--rust)', background: 'var(--rust-light)', color: 'var(--rust)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}
+                title="Connect all unlinked material receipts to Client Payment or Omji Construction Payment"
+              >
+                {syncingAll ? 'Syncing...' : `🔗 Sync ${unlinkedMaterials.length} Unlinked`}
+              </button>
+            )}
             <button onClick={handleExportPDF} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: 'var(--gold-light)', color: 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>📄 PDF</button>
             {project?.slug && <button onClick={handleShare} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: 'var(--gold-light)', color: 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>🔗 Share</button>}
             <button onClick={() => setShowSummary(s => !s)} style={{ padding: '4px 10px', borderRadius: 6, fontSize: '.65rem', fontWeight: 700, cursor: 'pointer', border: '1px solid var(--gold)', background: showSummary ? 'var(--gold)' : 'var(--gold-light)', color: showSummary ? '#fff' : 'var(--gold-dark)', textTransform: 'uppercase', transition: 'all .15s', display: 'flex', alignItems: 'center', gap: 4 }}>📊 Summary</button>
@@ -1110,7 +1232,6 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
                     <div className="form-group">
                       <label>Payment Responsibility</label>
                       <select className="form-select" value={form.paymentResponsibility} onChange={e => setForm(p => ({ ...p, paymentResponsibility: e.target.value }))}>
-                        <option value="None">None (Don't auto-link to ledger)</option>
                         <option value="Omji">Payable by Omji Construction</option>
                         <option value="Client">Payable by Client (Direct Pay)</option>
                       </select>
@@ -1256,8 +1377,10 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
               </div>
 
               <div className="modal-actions">
-                <button type="submit" className="btn btn-primary">{editId ? '✓ Update' : '+ Add Transaction'}</button>
-                <button type="button" className="btn btn-outline" onClick={resetForm}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={saving || uploading}>
+                  {saving ? 'Saving...' : (editId ? '✓ Update' : '+ Add Transaction')}
+                </button>
+                <button type="button" className="btn btn-outline" onClick={resetForm} disabled={saving}>Cancel</button>
               </div>
             </form>
           </div>

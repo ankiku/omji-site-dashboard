@@ -136,6 +136,7 @@ export function exportClientProgressPDF({ project, tasks = [], photos = [], insi
   <div style="display:flex;gap:20px;flex-wrap:wrap;font-size:0.78rem;color:#6E665B;margin-bottom:16px;padding:10px 14px;background:#FAF8F4;border-radius:8px;border:1px solid #EAE5DA;">
     <span><strong>Status:</strong> ${escapePdfHtml(insights.healthLabel || 'On Schedule')}</span>
     <span><strong>Active Phase:</strong> ${escapePdfHtml(insights.activePhase || '—')}</span>
+    ${project?.architectName ? `<span><strong>Architect:</strong> ${escapePdfHtml(project.architectName)}</span>` : ''}
     <span><strong>Location:</strong> ${escapePdfHtml(project?.location || '—')}</span>
     <span><strong>Handover:</strong> ${formatDate(project?.targetHandover)}</span>
     ${pay.contractValue > 0 ? `<span><strong>Paid:</strong> ${fmtAmt(pay.totalPaid)} / ${fmtAmt(pay.contractValue)} (${pay.paymentPct}%)</span>` : ''}

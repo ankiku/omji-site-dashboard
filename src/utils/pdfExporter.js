@@ -193,6 +193,7 @@ export function exportMaterialUsagePDF({ project, materials = [], includePrice =
       <div style="font-size:0.78rem;color:#6E665B;margin-top:4px;">
         <strong>${escapeHtml(project?.name || 'Construction Project')}</strong>
         ${project?.clientName ? ` · Client: ${escapeHtml(project.clientName)}` : ''}
+        ${project?.architectName ? ` · Architect: ${escapeHtml(project.architectName)}` : ''}
         ${project?.location ? ` · ${escapeHtml(project.location)}` : ''}
       </div>
     </div>
