@@ -5,7 +5,11 @@ import { getProjectBySlug, getPublicExpenses, getPublicPayments, getPublicContac
 import { exportMaterialUsagePDF } from '../utils/pdfExporter';
 import { useToast } from '../contexts/ToastContext';
 
-const fmtAmt = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
+const num = (v) => {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const fmtAmt = (n) => '₹' + num(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const fmtDate = (d) => {
   if (!d) return '—';
   try { return new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }); }
@@ -94,7 +98,7 @@ export default function PublicLedgerPage() {
   // Filtered payments
   const filteredPayments = useMemo(() => {
     let list = [...payments].sort((a, b) => (a.order || 0) - (b.order || 0));
-    if (localContactId) list = list.filter(p => p.contactId === localContactId);
+    if (localContactId) list = list.filter(p => p.contactId === localContactId || p.vendorContactId === localContactId);
     if (filterContact && !localContactId) {
       list = list.filter(p => {
         if (p.contactId) {
@@ -111,11 +115,14 @@ export default function PublicLedgerPage() {
   const vendorPaySummary = useMemo(() => {
     const vm = {};
     filteredPayments.forEach(p => {
-      if (!p.contactId) return;
-      if (!vm[p.contactId]) vm[p.contactId] = { billed: 0, paid: 0, count: 0 };
-      vm[p.contactId].billed += (p.amount || 0);
-      vm[p.contactId].paid += (p.paidAmount || 0);
-      vm[p.contactId].count += 1;
+      const cid = p.contactId || p.vendorContactId;
+      if (!cid) return;
+      if (!vm[cid]) vm[cid] = { billed: 0, paid: 0, count: 0 };
+      const amt = num(p.amount);
+      const paid = p.status === 'Paid' && num(p.paidAmount) === 0 ? amt : num(p.paidAmount);
+      vm[cid].billed += amt;
+      vm[cid].paid += paid;
+      vm[cid].count += 1;
     });
     return Object.entries(vm).map(([cid, d]) => ({ name: contactMap[cid]?.name || 'Unknown', role: contactMap[cid]?.role || '', ...d })).sort((a, b) => b.billed - a.billed);
   }, [filteredPayments, contactMap]);
@@ -191,9 +198,13 @@ export default function PublicLedgerPage() {
   }, [contacts, expenses, payments, viewType]);
 
   // Stats
-  const expTotal = filteredExpenses.reduce((s, e) => s + (e.amount || 0), 0);
-  const payTotalBilled = filteredPayments.reduce((s, p) => s + (p.amount || 0), 0);
-  const payTotalPaid = filteredPayments.reduce((s, p) => s + (p.paidAmount || 0), 0);
+  const expTotal = filteredExpenses.reduce((s, e) => s + num(e.amount), 0);
+  const payTotalBilled = filteredPayments.reduce((s, p) => s + num(p.amount), 0);
+  const payTotalPaid = filteredPayments.reduce((s, p) => {
+    const amt = num(p.amount);
+    const paid = p.status === 'Paid' && num(p.paidAmount) === 0 ? amt : num(p.paidAmount);
+    return s + paid;
+  }, 0);
 
   const buildShareUrl = () => {
     const base = `${window.location.origin}/p/${slug}/ledger?view=${viewType}`;
@@ -484,8 +495,10 @@ export default function PublicLedgerPage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {filteredPayments.length === 0 && <div className="empty-state"><p>No payments match the current filters.</p></div>}
               {filteredPayments.map((p, index) => {
-                const pct = p.amount > 0 ? Math.round((p.paidAmount / p.amount) * 100) : 0;
-                const contact = p.contactId ? contactMap[p.contactId] : null;
+                const amt = num(p.amount);
+                const paid = p.status === 'Paid' && num(p.paidAmount) === 0 ? amt : num(p.paidAmount);
+                const pct = amt > 0 ? Math.round((paid / amt) * 100) : 0;
+                const contact = (p.contactId || p.vendorContactId) ? contactMap[p.contactId || p.vendorContactId] : null;
                 const progressColor = p.status === 'Paid' ? 'var(--green)' : p.status === 'Overdue' ? 'var(--rust)' : p.status === 'Partially Paid' ? 'var(--amber)' : 'var(--gold)';
                 const statusBadge = p.status === 'Paid' ? 'paid' : p.status === 'Overdue' ? 'overdue' : p.status === 'Partially Paid' ? 'partial' : 'pending';
 
@@ -519,11 +532,11 @@ export default function PublicLedgerPage() {
                         )}
                       </div>
                       <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '.9rem', fontWeight: 800, color: 'var(--ink)' }}>{fmtAmt(p.amount)}</div>
-                        <div className="mono" style={{ fontSize: '.65rem', color: 'var(--concrete)' }}>Paid: {fmtAmt(p.paidAmount)}</div>
+                        <div style={{ fontSize: '.9rem', fontWeight: 800, color: 'var(--ink)' }}>{fmtAmt(amt)}</div>
+                        <div className="mono" style={{ fontSize: '.65rem', color: 'var(--concrete)' }}>Paid: {fmtAmt(paid)}</div>
                       </div>
                     </div>
-                    {p.amount > 0 && (
+                    {amt > 0 && (
                       <div style={{ marginTop: 10 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '.65rem', color: 'var(--concrete)', fontFamily: 'var(--font-mono)', marginBottom: 2 }}>
                           <span>Progress</span><span>{pct}%</span>

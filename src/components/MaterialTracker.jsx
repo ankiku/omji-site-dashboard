@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { addMaterial, updateMaterial, deleteMaterial, subscribeToMaterials, uploadPhoto, addPayment, updatePayment, subscribeToPayments } from '../services/localStorageService';
+import { addMaterial, updateMaterial, deleteMaterial, subscribeToMaterials, uploadPhoto, addPayment, updatePayment, deletePayment, subscribeToPayments } from '../services/localStorageService';
 import { useToast } from '../contexts/ToastContext';
 import { useConfirmDialog } from './ConfirmDialog';
 import { exportTableToPDF, exportMaterialUsagePDF } from '../utils/pdfExporter';
@@ -145,9 +145,9 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         ...(base || {}),
         ...paymentData,
         ...(materialId ? { linkedMaterialId: materialId } : {}),
-        paidAmount: base?.paidAmount || '0',
+        paidAmount: Number(base?.paidAmount) || 0,
         status: base?.status || 'Pending',
-        billUrls: currentBills.length > 0 ? mergedBills : existingBills,
+        billUrls: materialId ? currentBills : (currentBills.length > 0 ? mergedBills : existingBills),
       };
     };
 
@@ -190,8 +190,8 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
         const paymentData = {
           milestone: `Subcontractor Payment: ${subName}`,
           type: isClientDirect ? 'Client Direct Payment (to Vendor)' : 'Contractor Disbursement',
-          amount: String(amt),
-          paidAmount: '0',
+          amount: amt,
+          paidAmount: 0,
           status: 'Pending',
           dueDate: form.date || new Date().toISOString().split('T')[0],
           paidDate: '',
@@ -256,12 +256,12 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
     if (form.txType === 'Receipt') {
       const isClientDirect = resp === 'Client';
       const vendorName = form.vendor || (contacts.find(c => c.id === form.contactId)?.name) || 'Supplier';
-      const payAmt = totalAmount > 0 ? String(totalAmount) : '0';
+      const payAmt = totalAmount > 0 ? totalAmount : 0;
       const paymentData = {
         milestone: `Material Bill: ${effectiveName}${qty ? ` (${qty} ${form.unit})` : ''}`,
         type: isClientDirect ? 'Client Direct Payment (to Vendor)' : 'Vendor Disbursement',
         amount: payAmt,
-        paidAmount: '0',
+        paidAmount: 0,
         status: 'Pending',
         dueDate: form.date || new Date().toISOString().split('T')[0],
         paidDate: '',
@@ -284,6 +284,13 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
       } catch (err) {
         console.error('Failed to create/update linked payment', err);
       }
+    } else if (form.txType === 'Consumption' && linkedPaymentId) {
+      try {
+        await deletePayment(projectId, linkedPaymentId);
+      } catch {
+        // Ignore if already deleted
+      }
+      linkedPaymentId = null;
     }
 
     const data = {
@@ -356,8 +363,20 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
   };
 
   const handleDelete = async (mid) => {
-    const ok = await confirm({ title: 'Delete', message: 'Delete this transaction?', confirmText: 'Delete', danger: true });
-    if (ok) { try { await deleteMaterial(projectId, mid); toast.success('Deleted'); } catch (e) { toast.error(e.message); } }
+    const ok = await confirm({ title: 'Delete', message: 'Delete this transaction (and its linked payment entry)?', confirmText: 'Delete', danger: true });
+    if (ok) {
+      try {
+        const mat = materials.find(m => m.id === mid);
+        const pid = mat?.linkedPaymentId
+          ? (typeof mat.linkedPaymentId === 'object' ? mat.linkedPaymentId.id : mat.linkedPaymentId)
+          : payments.find(p => p.linkedMaterialId === mid)?.id;
+        await deleteMaterial(projectId, mid);
+        if (pid) {
+          try { await deletePayment(projectId, pid); } catch { /* ignore if already deleted */ }
+        }
+        toast.success('Deleted');
+      } catch (e) { toast.error(e.message); }
+    }
   };
 
   const handleShare = () => {
@@ -570,8 +589,8 @@ export default function MaterialTracker({ projectId, canEdit, contacts = [], pro
           type: isClientDirect
             ? 'Client Direct Payment (to Vendor)'
             : (isSub ? 'Contractor Disbursement' : 'Vendor Disbursement'),
-          amount: totalAmt > 0 ? String(totalAmt) : '0',
-          paidAmount: '0',
+          amount: totalAmt > 0 ? totalAmt : 0,
+          paidAmount: 0,
           status: 'Pending',
           dueDate: m.date || new Date().toISOString().split('T')[0],
           paidDate: '',
